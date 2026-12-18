@@ -1,0 +1,23 @@
+require("dotenv").config({ path: require("path").join(__dirname, "..", ".env") });
+const fs = require("fs");
+const path = require("path");
+const db = require("../config/db");
+
+const migrations = [
+  "001_initial_schema.sql",
+  "002_service_management.sql"
+];
+
+const migrate = async () => {
+  for (const file of migrations) {
+    const sql = fs.readFileSync(path.join(__dirname, "migrations", file), "utf8");
+    await db.query(sql);
+    console.log(`Applied ${file}`);
+  }
+  await db.end();
+};
+
+migrate().catch((error) => {
+  console.error("Migration failed:", error.message);
+  process.exitCode = 1;
+});
