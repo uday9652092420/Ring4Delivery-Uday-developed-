@@ -39,6 +39,38 @@ type DashboardStats = { services: number; shops: number; items: number };
 type AuthUser = { id: number; username: string; role: "admin" | "stock_manager" };
 type ManagedUser = AuthUser & { active: boolean };
 
+const INR_FORMATTER = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1
+});
+
+const formatCurrency = (value: number | string | null | undefined) => {
+  const amount = Number(value);
+  return INR_FORMATTER.format(Number.isFinite(amount) ? amount : 0);
+};
+
+function SocialLinks({ className }: { className: string }) {
+  return (
+    <div className={className} role="group" aria-label="Social media">
+      <a href="https://wa.me/916281407746" target="_blank" rel="noopener noreferrer" aria-label="Contact Ring4Delivery on WhatsApp" title="WhatsApp">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M20.2 11.7a8.2 8.2 0 0 1-12.1 7.2L4 20l1.1-4A8.2 8.2 0 1 1 20.2 11.7Z" />
+          <path d="M8.2 7.5c-.4.5-.7 1.2-.5 2 .4 1.6 1.7 3.4 3.2 4.7 1.5 1.3 3.4 2.1 4.8 2 .8-.1 1.4-.6 1.7-1.1l-2.5-1.5-1.1 1a8.8 8.8 0 0 1-3.9-3.5l.8-1.1-1.4-2.7Z" />
+        </svg>
+      </a>
+      <a href="https://www.instagram.com/ring4delivery?dmpr=Y3l0ZXlscjdncGUw&utm_source=qr" target="_blank" rel="noopener noreferrer" aria-label="Visit Ring4Delivery on Instagram" title="Instagram">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <rect x="3.5" y="3.5" width="17" height="17" rx="5" />
+          <circle cx="12" cy="12" r="4" />
+          <circle className="social-instagram-dot" cx="17.5" cy="6.8" r="1" />
+        </svg>
+      </a>
+    </div>
+  );
+}
+
 function App() {
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
@@ -170,6 +202,18 @@ function App() {
     setWhatsappFallbackUrl("");
   };
 
+  const clearCart = () => {
+    setCartItems([]);
+    setCartNotice("");
+    setOrderNotice("");
+    setWhatsappFallbackUrl("");
+  };
+
+  const confirmOrderSent = () => {
+    clearCart();
+    setCartOpen(false);
+  };
+
   const captureCurrentLocation = () => {
     setLocationError("");
     setCurrentLocation(null);
@@ -210,9 +254,9 @@ function App() {
       ...cartItems.map((item, index) => {
         const lineTotal = (Number(item.price) || 0) * item.quantity;
         const quantityInfo = item.quantityInfo?.trim();
-        return `${index + 1}. ${item.name}${quantityInfo ? ` (${quantityInfo})` : ""} — ${item.quantity} × ₹${Number(item.price || 0).toFixed(2)} = ₹${lineTotal.toFixed(2)} (${item.vendorName}, ${item.serviceName})`;
+        return `${index + 1}. ${item.name}${quantityInfo ? ` (${quantityInfo})` : ""} — ${item.quantity} × ${formatCurrency(item.price)} = ${formatCurrency(lineTotal)} (${item.vendorName}, ${item.serviceName})`;
       }),
-      `Total: ₹${cartTotal.toFixed(2)}`,
+      `Total: ${formatCurrency(cartTotal)}`,
       `Special instructions: ${specialInstructions.trim() || "None"}`
     ].join("\n");
     const url = `https://wa.me/916281407746?text=${encodeURIComponent(message)}`;
@@ -449,6 +493,20 @@ function App() {
     setPublicSelectedVendor(null);
     setCartNotice("");
     try { await loadVendorsForService(serviceName); } catch (error) { setMasterError((error as Error).message); }
+  };
+
+  const openServices = () => {
+    setAdminDashboard(false);
+    setServicesScreen(true);
+    setJobsScreen(false);
+    setContactScreen(false);
+    setPublicSelectedService("");
+    setPublicSelectedVendor(null);
+    setActiveVendorId(null);
+    setCartNotice("");
+    setCartOpen(false);
+    setMenuOpen(false);
+    window.location.hash = "/services";
   };
 
   const scrollDeliverySlider = (direction: "previous" | "next") => {
@@ -941,13 +999,7 @@ function App() {
         <button className="menu-button" onClick={() => setMenuOpen(!menuOpen)} aria-label="Toggle navigation">☰</button>
         <nav className={menuOpen ? "nav open" : "nav"}>
           <a href="#/" onClick={() => { setServicesScreen(false); setJobsScreen(false); setContactScreen(false); setMenuOpen(false); }}>Home</a>
-          <a href="#/services" onClick={() => {
-            setAdminDashboard(false);
-            setServicesScreen(true);
-            setJobsScreen(false);
-            setContactScreen(false);
-            setMenuOpen(false);
-          }}>Start Order</a>
+          <a href="#/services" onClick={openServices}>Start Order</a>
           <a href="#/jobs" onClick={() => {
             setAdminDashboard(false);
             setServicesScreen(false);
@@ -963,6 +1015,7 @@ function App() {
             setContactScreen(true);
             setMenuOpen(false);
           }}>Contact us</a>
+          <SocialLinks className="header-socials" />
         </nav>
         <button className="login-icon" type="button" title="Admin / Stock Master Login" aria-label="Admin / Stock Master Login" onClick={() => { setLoginError(""); setLoginOpen(true); }}>👤</button>
         <button className="cart" type="button" aria-label={`${cartCount} ${cartCount === 1 ? "item" : "items"} in cart`} aria-expanded={cartOpen} onClick={() => {
@@ -976,7 +1029,11 @@ function App() {
         <div className="cart-overlay" onClick={() => setCartOpen(false)}>
           <section className="cart-panel" role="dialog" aria-modal="true" aria-labelledby="cart-title" onClick={(event) => event.stopPropagation()}>
             <div className="cart-panel-header">
-              <div><p className="eyebrow">YOUR ORDER</p><h2 id="cart-title">Shopping cart <small>({cartCount})</small></h2></div>
+              <div>
+                <p className="eyebrow">YOUR ORDER</p>
+                <h2 id="cart-title">Shopping cart <small>({cartCount})</small></h2>
+                {cartItems.length > 0 && <button className="cart-clear" type="button" onClick={clearCart}>Clear cart</button>}
+              </div>
               <button className="cart-close" type="button" aria-label="Close cart" onClick={() => setCartOpen(false)}>×</button>
             </div>
             {cartItems.length ? (
@@ -989,7 +1046,7 @@ function App() {
                         <b>{item.name}</b>
                         <small>{item.vendorName} · {item.serviceName}</small>
                         {item.quantityInfo && <small>{item.quantityInfo}</small>}
-                        <strong>₹{(Number(item.price) || 0).toFixed(2)} each</strong>
+                        <strong className="currency-amount">{formatCurrency(item.price)} each</strong>
                       </div>
                       <div className="cart-item-controls">
                         <div className="cart-item-quantity" aria-label={`Quantity for ${item.name}`}>
@@ -1002,7 +1059,20 @@ function App() {
                     </article>
                   ))}
                 </div>
-                <div className="cart-total"><span>Total ({cartCount} items)</span><strong>₹{cartTotal.toFixed(2)}</strong></div>
+                <div className="cart-total">
+                  <div className="cart-price-breakdown" aria-label="Item price details">
+                    <strong className="cart-price-heading">Price details</strong>
+                    {cartItems.map((item) => (
+                      <div className="cart-price-row" key={item.key}>
+                        <span>{item.name} × {item.quantity}</span>
+                        <strong className="currency-amount">{formatCurrency((Number(item.price) || 0) * item.quantity)}</strong>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="cart-total-quantity"><span>Quantity</span><strong>{cartCount} {cartCount === 1 ? "item" : "items"}</strong></div>
+                  <p className="cart-delivery-note">Delivery charges will apply based on distance and are not included in the item total.</p>
+                  <div className="cart-total-main"><span>Total Amount</span><strong className="currency-amount">{formatCurrency(cartTotal)}</strong></div>
+                </div>
                 <form className="cart-checkout-form" onSubmit={placeOrderOnWhatsApp} onChange={() => { setOrderNotice(""); setWhatsappFallbackUrl(""); }}>
                   <h3>Delivery details</h3>
                   <label>Customer name
@@ -1031,14 +1101,15 @@ function App() {
                   <button className="primary-button cart-place-order cart-form-wide" type="submit">Place order on WhatsApp →</button>
                   {orderNotice && <p className="cart-order-message cart-form-wide" role="status">{orderNotice}</p>}
                   {whatsappFallbackUrl && <a className="cart-fallback-link cart-form-wide" href={whatsappFallbackUrl} target="_blank" rel="noreferrer">Open WhatsApp to send your order</a>}
-                  <small className="cart-whatsapp-note cart-form-wide">WhatsApp will open with your order details. Review them and tap Send to confirm.</small>
+                  {orderNotice && <button className="cart-order-complete cart-form-wide" type="button" onClick={confirmOrderSent}>I've sent the order - clear cart</button>}
+                  <small className="cart-whatsapp-note cart-form-wide">After sending your order in WhatsApp, return here and confirm to clear your cart.</small>
                 </form>
               </>
             ) : (
               <div className="cart-empty">
                 <strong>Your cart is empty</strong>
                 <p>Add items from a shop to place your order.</p>
-                <button className="primary-button" type="button" onClick={() => { setCartOpen(false); setServicesScreen(true); setAdminDashboard(false); window.location.hash = "/services"; }}>Browse services</button>
+                <button className="primary-button" type="button" onClick={openServices}>Browse services</button>
               </div>
             )}
           </section>
@@ -1314,7 +1385,7 @@ function App() {
                     {((vendorsByService[itemsMasterService] || []).find((vendor) => vendor.id === itemsMasterVendorId)?.items || []).map((item) => (
                       <article className="master-card" key={item.id}>
                         {item.image ? <img src={item.image} alt={item.name} /> : <div className="master-image-placeholder">Item</div>}
-                        <div className="master-card-content"><b>{item.name}</b><small>₹{item.price || "0"}{item.quantityInfo ? ` · ${item.quantityInfo}` : ""}</small></div>
+                        <div className="master-card-content"><b>{item.name}</b><small><span className="currency-amount">{formatCurrency(item.price)}</span>{item.quantityInfo ? ` · ${item.quantityInfo}` : ""}</small></div>
                         <div className="master-card-actions">
                           <button type="button" onClick={() => editMenuItem(item)}>Edit</button>
                           <button type="button" onClick={() => deleteMenuItem(item.id)}>Delete</button>
@@ -1326,7 +1397,7 @@ function App() {
                   {itemFormOpen && <form className="item-master-form" onSubmit={saveMenuItem}>
                     <h3>{editingMenuItemId ? "Edit Item" : "Add Item"}</h3>
                     <label>Item name<input required value={menuItemName} onChange={(event) => setMenuItemName(event.target.value)} /></label>
-                    <label>Price (₹)<input type="number" min="0" step="0.01" value={menuItemPrice} onChange={(event) => setMenuItemPrice(event.target.value)} /></label>
+                    <label>Price (<span className="currency-amount">₹</span>)<input type="number" min="0" step="0.01" value={menuItemPrice} onChange={(event) => setMenuItemPrice(event.target.value)} /></label>
                     <label>Quantity info<input required value={menuItemQuantityInfo} onChange={(event) => setMenuItemQuantityInfo(event.target.value)} placeholder="e.g., serves 1 person, 500 ml, 1 kg" /></label>
                     <label>Image URL<input value={menuItemImage} onChange={(event) => setMenuItemImage(event.target.value)} placeholder="https://..." /></label>
                     <label>Or upload item image<input type="file" accept="image/*" onChange={(event) => readImageFile(event.currentTarget.files?.[0], setMenuItemImage)} /></label>
@@ -1407,7 +1478,7 @@ function App() {
                       return (
                         <article key={item.id}>
                           {item.image && <img src={item.image} alt={item.name} />}
-                          <div className="public-item-info"><b>{item.name}</b><small>₹{item.price || "0"}{item.quantityInfo ? ` · ${item.quantityInfo}` : ""}</small></div>
+                          <div className="public-item-info"><b>{item.name}</b><small><span className="currency-amount">{formatCurrency(item.price)}</span>{item.quantityInfo ? ` · ${item.quantityInfo}` : ""}</small></div>
                           <div className="public-item-actions">
                             <div className="quantity-control" aria-label={`Quantity for ${item.name}`}>
                               <button type="button" aria-label={`Decrease ${item.name} quantity`} disabled={quantity <= 1} onClick={() => updateMenuItemQuantity(item.id, quantity - 1)}>−</button>
@@ -1468,7 +1539,7 @@ function App() {
             <h1>Fresh essentials at your <em>doorstep.</em></h1>
             <p className="hero-text">Food, milk, fruits, vegetables, meat and medicines delivered across Jangaon city and nearby villages.</p>
             <div className="hero-actions">
-              <a className="primary-button" href="#/services" onClick={() => setServicesScreen(true)}>Order now <span>→</span></a>
+              <a className="primary-button" href="#/services" onClick={openServices}>Order now <span>→</span></a>
             </div>
             <div className="trust">
               <div className="avatars"><span>👩🏽</span><span>👨🏻</span><span>👩🏼</span></div>
@@ -1587,7 +1658,15 @@ function App() {
         )}
       </main>
 
-      <footer><a className="brand" href="#/" onClick={() => setServicesScreen(false)}><img className="brand-icon" src="/assets/delivery-rider.webp" alt="" /><span>Ring<span>4</span>Delivery</span></a><p>Daily essentials, delivered with care.</p><small>© 2026 Ring4Delivery</small></footer>
+      <footer>
+        <a className="brand" href="#/" onClick={() => setServicesScreen(false)}>
+          <img className="brand-icon" src="/assets/delivery-rider.webp" alt="" />
+          <span>Ring<span>4</span>Delivery</span>
+        </a>
+        <p>Daily essentials, delivered with care.</p>
+        <SocialLinks className="footer-socials" />
+        <small>© 2026 Ring4Delivery</small>
+      </footer>
     </>
   );
 }
