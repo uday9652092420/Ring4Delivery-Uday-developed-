@@ -5,7 +5,10 @@ const db = require("../config/db");
 
 const migrations = [
   "001_initial_schema.sql",
-  "002_service_management.sql"
+  "002_service_management.sql",
+  "003_item_images.sql",
+  "004_user_accounts.sql",
+  "005_item_quantity_info.sql"
 ];
 
 const migrate = async () => {

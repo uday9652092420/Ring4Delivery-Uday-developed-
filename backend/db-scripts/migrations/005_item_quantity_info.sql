@@ -1,0 +1,2 @@
+ALTER TABLE vendor_items
+ADD COLUMN IF NOT EXISTS quantity_info TEXT NOT NULL DEFAULT '';

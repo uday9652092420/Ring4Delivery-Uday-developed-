@@ -25,8 +25,13 @@ Replace `YOUR_POSTGRES_PASSWORD` in `backend/.env` with the password saved for t
 ```powershell
 cd backend
 npm install
-# Run schema.sql and seed.sql in your PostgreSQL database
+npm run migrate
+npm run seed
 npm start
 ```
 
 The API runs at `http://localhost:5000` by default.
+
+`npm run seed` populates the initial catalog data. It creates an Admin account only when both `DEFAULT_ADMIN_USERNAME` and `DEFAULT_ADMIN_PASSWORD` are configured in the ignored `backend/.env` file. Otherwise, create the first Admin through the app's first-time setup. Choose a unique password and never commit `backend/.env`. Existing accounts are not changed by seeding. Admins can manage accounts and all service, shop, and item masters. Stock Manager accounts are restricted to the Items / Products Master; the API enforces the same permissions.
+
+Items support a customer-facing quantity description (for example, `serves 1 person`, `500 ml`, or `1 kg`), separate from the customer's purchase quantity selector.

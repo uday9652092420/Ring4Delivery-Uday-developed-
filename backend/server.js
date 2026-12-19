@@ -2,15 +2,19 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const db = require("./config/db");
+const authRoutes = require("./routes/auth");
 const serviceRoutes = require("./routes/services");
+const userRoutes = require("./routes/users");
 
 const app = express();
 const port = process.env.PORT || 5000;
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: "4mb" }));
 
 app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+app.use("/api/auth", authRoutes);
+app.use("/api/users", userRoutes);
 app.use("/api/services", serviceRoutes);
 
 app.get("/api/categories", async (_req, res, next) => {
