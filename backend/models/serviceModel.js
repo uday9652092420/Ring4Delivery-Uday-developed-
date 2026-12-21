@@ -22,10 +22,15 @@ const serviceModel = {
   deleteVendor: (id) => db.query("DELETE FROM vendors WHERE id=$1 RETURNING *", [id]),
 
   listItems: (vendorId) => db.query("SELECT * FROM vendor_items WHERE vendor_id=$1 ORDER BY id", [vendorId]),
-  createItem: (vendorId, name, price, stock, quantityInfo, imageUrl) =>
-    db.query("INSERT INTO vendor_items (vendor_id,name,price,stock,quantity_info,image_url) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *", [vendorId, name, price, stock, quantityInfo, imageUrl]),
-  updateItem: (id, name, price, stock, quantityInfo, imageUrl) =>
-    db.query("UPDATE vendor_items SET name=$1,price=$2,stock=COALESCE($3,stock),quantity_info=COALESCE($4,quantity_info),image_url=$5,updated_at=CURRENT_TIMESTAMP WHERE id=$6 RETURNING *", [name, price, stock, quantityInfo, imageUrl, id]),
+  findStoreServiceId: async (storeId) => (await db.query("SELECT service_id FROM vendors WHERE id=$1", [storeId])).rows[0]?.service_id,
+  findItemScope: async (itemId) => (await db.query(
+    "SELECT i.vendor_id, v.service_id FROM vendor_items i JOIN vendors v ON v.id=i.vendor_id WHERE i.id=$1",
+    [itemId]
+  )).rows[0],
+  createItem: (vendorId, name, price, stock, quantityInfo, imageUrl, inStock, category) =>
+    db.query("INSERT INTO vendor_items (vendor_id,name,price,stock,quantity_info,image_url,in_stock,category) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *", [vendorId, name, price, stock, quantityInfo, imageUrl, inStock, category]),
+  updateItem: (id, name, price, stock, quantityInfo, imageUrl, inStock, category) =>
+    db.query("UPDATE vendor_items SET name=$1,price=$2,stock=COALESCE($3,stock),quantity_info=COALESCE($4,quantity_info),image_url=$5,in_stock=COALESCE($6,in_stock),category=COALESCE($7,category),updated_at=CURRENT_TIMESTAMP WHERE id=$8 RETURNING *", [name, price, stock, quantityInfo, imageUrl, inStock, category, id]),
   deleteItem: (id) => db.query("DELETE FROM vendor_items WHERE id=$1 RETURNING *", [id])
 };
 

@@ -12,6 +12,9 @@ const categories = [
   { name: "Medicines", note: "Essential care", icon: "💊" }
 ];
 
+const isMedicineService = (serviceName: string) => /medicine/i.test(serviceName);
+const isPickupDropService = (serviceName: string) => /pick\s*up\s*(?:&|and)\s*drop/i.test(serviceName);
+
 const deliveryServices = [
   { name: "Fresh Food", icon: "🍲", image: "https://images.unsplash.com/photo-1547592180-85f173990554?auto=format&fit=crop&w=700&q=85" },
   { name: "Vegetables", icon: "🥦", image: "https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=700&q=85" },
@@ -30,14 +33,42 @@ const aboutProducts = [
   { name: "Birthday Cakes", image: "https://images.unsplash.com/photo-1578985545062-69928b1d9587?auto=format&fit=crop&w=240&q=85" }
 ];
 
-type MenuItem = { id: number; name: string; price: string; quantityInfo: string; image?: string };
+const ITEM_CATEGORIES = ["Food", "Meat", "Milk", "Fruits", "Veggies", "Grocery"] as const;
+type ItemCategory = typeof ITEM_CATEGORIES[number];
+type MenuItem = { id: number; name: string; price: string; quantityInfo: string; image?: string; inStock: boolean; category: ItemCategory };
+type ApiMenuItem = { id: number; name: string; price: string | number; quantity_info?: string | null; image_url?: string | null; in_stock?: boolean | null; category?: string | null };
 type Vendor = { id: number; name: string; address: string; image?: string; items: MenuItem[] };
-type CartItem = { key: string; itemId: number; vendorId: number; serviceName: string; vendorName: string; name: string; price: string; quantityInfo: string; quantity: number; image?: string };
+type CartItem = { key: string; itemId: number; vendorId: number; serviceName: string; vendorName: string; name: string; price: string; quantityInfo: string; quantity: number; image?: string; shopDetails?: string; customRequest?: "medicine" | "pickup-drop"; pickupDetails?: string; dropDetails?: string; pickupLocation?: DeliveryLocation; dropLocation?: DeliveryLocation };
 type DeliveryLocation = { latitude: number; longitude: number };
 type ManagedService = { id?: number; name: string; image: string; active?: boolean };
 type DashboardStats = { services: number; shops: number; items: number };
-type AuthUser = { id: number; username: string; role: "admin" | "stock_manager" };
+type UserPermissions = { services: number[]; stores: number[]; items: number[] };
+type AccountRole = "admin" | "stock_manager" | "delivery_boy";
+type AuthUser = { id: number; username: string; role: AccountRole; permissions?: UserPermissions };
 type ManagedUser = AuthUser & { active: boolean };
+const accountRoleLabel = (role: AccountRole) => role === "admin" ? "Admin" : role === "stock_manager" ? "Stock Manager" : "Delivery Boy";
+type SavedOrder = {
+  id: number;
+  customer_name: string;
+  phone: string;
+  address: string;
+  status: string;
+  total: number | string;
+  items: CartItem[];
+  location: DeliveryLocation | null;
+  special_instructions: string;
+  created_at: string;
+};
+
+const normalizeMenuItem = (item: ApiMenuItem): MenuItem => ({
+  id: item.id,
+  name: item.name,
+  price: String(item.price),
+  quantityInfo: item.quantity_info || "",
+  image: item.image_url || "",
+  inStock: item.in_stock ?? true,
+  category: ITEM_CATEGORIES.find((category) => category === item.category) || "Food"
+});
 
 const INR_FORMATTER = new Intl.NumberFormat("en-IN", {
   style: "currency",
@@ -49,6 +80,58 @@ const INR_FORMATTER = new Intl.NumberFormat("en-IN", {
 const formatCurrency = (value: number | string | null | undefined) => {
   const amount = Number(value);
   return INR_FORMATTER.format(Number.isFinite(amount) ? amount : 0);
+};
+
+const formatOrderDate = (value: string) => {
+  const date = new Date(value);
+  const dateParts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric"
+  }).formatToParts(date);
+  const datePart = (type: string) => dateParts.find((part) => part.type === type)?.value || "";
+  const time = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true
+  }).format(date);
+  return `${datePart("day")}-${datePart("month")}-${datePart("year")} ${time}`;
+};
+
+const orderWhatsAppUrl = (order: SavedOrder) => {
+  const hasCustomRequest = order.items.some((item) => item.customRequest);
+  const lines = [
+    `Ring4Delivery order #${order.id}`,
+    `Date/time: ${formatOrderDate(order.created_at)}`,
+    `Customer: ${order.customer_name}`,
+    `Mobile: ${order.phone}`,
+    `Address: ${order.address}`,
+    ...(order.location
+      ? [`Live location: https://www.google.com/maps?q=${order.location.latitude},${order.location.longitude}`]
+      : []),
+    "",
+    "Order items:",
+    ...order.items.map((item, index) => {
+      if (item.customRequest === "pickup-drop") {
+        return [
+          `${index + 1}. Pickup & Drop request`,
+          `Pickup: ${item.pickupDetails || ""}`,
+          `Pickup location: ${item.pickupLocation ? `https://www.google.com/maps?q=${item.pickupLocation.latitude},${item.pickupLocation.longitude}` : "Not captured"}`,
+          `Drop: ${item.dropDetails || ""}`,
+          `Drop location: ${item.dropLocation ? `https://www.google.com/maps?q=${item.dropLocation.latitude},${item.dropLocation.longitude}` : "Not captured"}`
+        ].join("\n");
+      }
+      if (item.customRequest === "medicine") {
+        return `${index + 1}. Medicine request: ${item.quantityInfo}; ${item.shopDetails ? `Shop / brand: ${item.shopDetails}; ` : ""}quantity: ${item.quantity}`;
+      }
+      return `${index + 1}. ${item.name}${item.quantityInfo ? ` (${item.quantityInfo})` : ""} — ${item.quantity} × ${formatCurrency(item.price)} (${item.vendorName}, ${item.serviceName})`;
+    }),
+    `Total${hasCustomRequest ? " (custom request prices to be confirmed)" : ""}: ${formatCurrency(order.total)}`,
+    ...(order.special_instructions ? [`Special instructions: ${order.special_instructions}`] : [])
+  ].join("\n");
+  return `https://wa.me/916281407746?text=${encodeURIComponent(lines)}`;
 };
 
 function SocialLinks({ className }: { className: string }) {
@@ -71,6 +154,28 @@ function SocialLinks({ className }: { className: string }) {
   );
 }
 
+function ActionIconButton({ action, label, onClick }: { action: "edit" | "delete"; label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      className={`action-icon-button action-icon-button--${action}`}
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+    >
+      {action === "edit" ? (
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="m14 5 5 5M4 20l4.2-.8L19 8.4 15.6 5 4.8 15.8 4 20Z" />
+        </svg>
+      ) : (
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M4 7h16M10 11v6m4-6v6M6 7l1 14h10l1-14M9 7V4h6v3" />
+        </svg>
+      )}
+    </button>
+  );
+}
+
 function App() {
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
@@ -87,8 +192,15 @@ function App() {
   const [currentLocation, setCurrentLocation] = useState<DeliveryLocation | null>(null);
   const [locationLoading, setLocationLoading] = useState(false);
   const [locationError, setLocationError] = useState("");
-  const [orderNotice, setOrderNotice] = useState("");
-  const [whatsappFallbackUrl, setWhatsappFallbackUrl] = useState("");
+  const [placedOrder, setPlacedOrder] = useState<SavedOrder | null>(null);
+  const [orderSubmissionError, setOrderSubmissionError] = useState("");
+  const [orderSubmitting, setOrderSubmitting] = useState(false);
+  const [whatsappPopupBlocked, setWhatsappPopupBlocked] = useState(false);
+  const [ordersScreen, setOrdersScreen] = useState(window.location.hash === "#/orders");
+  const [ordersList, setOrdersList] = useState<SavedOrder[]>([]);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersError, setOrdersError] = useState("");
+  const [ordersRefresh, setOrdersRefresh] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
@@ -129,25 +241,71 @@ function App() {
   const [menuItemPrice, setMenuItemPrice] = useState("");
   const [menuItemQuantityInfo, setMenuItemQuantityInfo] = useState("");
   const [menuItemImage, setMenuItemImage] = useState("");
+  const [menuItemCategory, setMenuItemCategory] = useState<ItemCategory>("Food");
   const [itemFormOpen, setItemFormOpen] = useState(false);
+  const [updatingMenuItemIds, setUpdatingMenuItemIds] = useState<number[]>([]);
   const [itemsLoading, setItemsLoading] = useState(false);
   const [shopMasterService, setShopMasterService] = useState("");
   const [itemsMasterService, setItemsMasterService] = useState("");
   const [itemsMasterVendorId, setItemsMasterVendorId] = useState<number | null>(null);
+  const [itemsMasterCategory, setItemsMasterCategory] = useState<ItemCategory | "All">("All");
   const [masterError, setMasterError] = useState("");
   const [managedUsers, setManagedUsers] = useState<ManagedUser[]>([]);
+  const [userStatusUpdatingIds, setUserStatusUpdatingIds] = useState<number[]>([]);
   const [userModalOpen, setUserModalOpen] = useState(false);
   const [editingUserId, setEditingUserId] = useState<number | null>(null);
   const [userName, setUserName] = useState("");
   const [userPassword, setUserPassword] = useState("");
-  const [userRole, setUserRole] = useState<"admin" | "stock_manager">("stock_manager");
+  const [userRole, setUserRole] = useState<AccountRole>("stock_manager");
   const [userActive, setUserActive] = useState(true);
   const [publicSelectedService, setPublicSelectedService] = useState("");
   const [publicSelectedVendor, setPublicSelectedVendor] = useState<number | null>(null);
+  const [medicineDetails, setMedicineDetails] = useState("");
+  const [medicineRequestError, setMedicineRequestError] = useState("");
+  const [pickupDetails, setPickupDetails] = useState("");
+  const [dropDetails, setDropDetails] = useState("");
+  const [pickupLocation, setPickupLocation] = useState<DeliveryLocation | null>(null);
+  const [dropLocation, setDropLocation] = useState<DeliveryLocation | null>(null);
+  const [pickupLocationLoading, setPickupLocationLoading] = useState(false);
+  const [dropLocationLoading, setDropLocationLoading] = useState(false);
+  const [pickupLocationError, setPickupLocationError] = useState("");
+  const [dropLocationError, setDropLocationError] = useState("");
+  const [pickupDropError, setPickupDropError] = useState("");
   const loggedIn = authUser !== null;
   const isAdmin = authUser?.role === "admin";
+  const isStockManager = authUser?.role === "stock_manager";
+  const isDeliveryBoy = authUser?.role === "delivery_boy";
   const cartCount = cartItems.reduce((total, item) => total + item.quantity, 0);
   const cartTotal = cartItems.reduce((total, item) => total + (Number(item.price) || 0) * item.quantity, 0);
+  const hasMedicineRequest = cartItems.some((item) => item.customRequest === "medicine");
+  const hasPickupDropRequest = cartItems.some((item) => item.customRequest === "pickup-drop");
+  const requiresDeliveryAddress = cartItems.some((item) => item.customRequest !== "pickup-drop");
+  const cartPriceLabel = (item: CartItem) => {
+    if (item.customRequest === "medicine") return "Confirm with pharmacy";
+    if (item.customRequest === "pickup-drop") return "Confirm with delivery team";
+    return formatCurrency((Number(item.price) || 0) * item.quantity);
+  };
+  const selectedShopItems = (vendorsByService[itemsMasterService] || []).find((vendor) => vendor.id === itemsMasterVendorId)?.items || [];
+  const itemsMasterServiceId = managedServices.find((service) => service.name === itemsMasterService)?.id;
+
+  const hasPermissionScope = (resource: keyof UserPermissions, id: number) => {
+    const scopes = authUser?.permissions?.[resource];
+    return Boolean(scopes && (scopes.includes(0) || scopes.includes(id)));
+  };
+  const canManageService = (serviceId: number) => hasPermissionScope("services", serviceId);
+  const canManageStore = (serviceId: number, storeId: number) =>
+    canManageService(serviceId) || hasPermissionScope("stores", storeId);
+  const canManageItem = (serviceId: number, storeId: number, itemId: number) =>
+    canManageStore(serviceId, storeId) || hasPermissionScope("items", itemId);
+  const canCreateService = () => hasPermissionScope("services", 0);
+  const canCreateStore = (serviceId: number) => canManageService(serviceId) || hasPermissionScope("stores", 0);
+  const canCreateItem = (serviceId: number, storeId: number) =>
+    canManageStore(serviceId, storeId) || hasPermissionScope("items", 0);
+  const filteredShopItems = selectedShopItems.filter((item) =>
+    (itemsMasterCategory === "All" || item.category === itemsMasterCategory) &&
+    itemsMasterServiceId !== undefined &&
+    canManageItem(itemsMasterServiceId, itemsMasterVendorId ?? -1, item.id)
+  );
 
   const authHeaders = (): Record<string, string> => {
     const token = window.localStorage.getItem(AUTH_TOKEN_KEY);
@@ -164,6 +322,10 @@ function App() {
   };
 
   const addMenuItemToCart = (item: MenuItem, vendor: Vendor, serviceName: string) => {
+    if (!item.inStock) {
+      setCartNotice(`${item.name} is currently out of stock.`);
+      return;
+    }
     const quantity = menuItemQuantities[item.id] || 1;
     const key = `${vendor.id}:${item.id}`;
     setCartItems((current) => {
@@ -185,88 +347,107 @@ function App() {
       }];
     });
     setCartNotice(`${quantity} × ${item.name} added to cart.`);
-    setOrderNotice("");
-    setWhatsappFallbackUrl("");
+    setPlacedOrder(null);
     setMenuItemQuantities((current) => ({ ...current, [item.id]: 1 }));
   };
 
   const updateCartQuantity = (key: string, quantity: number) => {
     setCartItems((current) => current.map((item) => item.key === key ? { ...item, quantity: Math.max(1, quantity) } : item));
-    setOrderNotice("");
-    setWhatsappFallbackUrl("");
+    setPlacedOrder(null);
   };
 
   const removeCartItem = (key: string) => {
     setCartItems((current) => current.filter((item) => item.key !== key));
-    setOrderNotice("");
-    setWhatsappFallbackUrl("");
+    setPlacedOrder(null);
   };
 
   const clearCart = () => {
     setCartItems([]);
     setCartNotice("");
-    setOrderNotice("");
-    setWhatsappFallbackUrl("");
+    setPlacedOrder(null);
+    setOrderSubmissionError("");
   };
 
-  const confirmOrderSent = () => {
-    clearCart();
-    setCartOpen(false);
-  };
-
-  const captureCurrentLocation = () => {
-    setLocationError("");
-    setCurrentLocation(null);
+  const requestCurrentLocation = (
+    onLocation: (location: DeliveryLocation | null) => void,
+    setLoading: (loading: boolean) => void,
+    setError: (message: string) => void
+  ) => {
+    setError("");
+    setLoading(true);
     if (!navigator.geolocation) {
-      setLocationError("Location is not supported by this browser. Please enter your address manually.");
+      setError("Location is not supported by this browser.");
+      setLoading(false);
       return;
     }
-    setLocationLoading(true);
     navigator.geolocation.getCurrentPosition(
       ({ coords }) => {
-        setCurrentLocation({ latitude: coords.latitude, longitude: coords.longitude });
-        setLocationLoading(false);
+        onLocation({ latitude: coords.latitude, longitude: coords.longitude });
+        setLoading(false);
       },
       (error) => {
-        setLocationError(error.code === error.PERMISSION_DENIED
-          ? "Location permission was denied. Please enter your address manually."
-          : "Could not capture your location. Please try again or enter your address manually.");
-        setLocationLoading(false);
+        setError(error.code === error.PERMISSION_DENIED
+          ? "Location permission was denied. Enable location access and try again."
+          : "Could not capture your location. Please try again.");
+        setLoading(false);
       },
       { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
     );
   };
 
-  const placeOrderOnWhatsApp = (event: FormEvent<HTMLFormElement>) => {
+  const captureCurrentLocation = () => {
+    setCurrentLocation(null);
+    requestCurrentLocation(setCurrentLocation, setLocationLoading, setLocationError);
+  };
+
+  const capturePickupLocation = () => {
+    setPickupLocation(null);
+    setPickupDropError("");
+    requestCurrentLocation(setPickupLocation, setPickupLocationLoading, setPickupLocationError);
+  };
+
+  const captureDropLocation = () => {
+    setDropLocation(null);
+    setPickupDropError("");
+    requestCurrentLocation(setDropLocation, setDropLocationLoading, setDropLocationError);
+  };
+
+  const submitOrder = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!cartItems.length) return;
-    const mapLink = currentLocation
-      ? `https://www.google.com/maps?q=${currentLocation.latitude},${currentLocation.longitude}`
-      : "Not shared";
-    const message = [
-      "Ring4Delivery order",
-      `Customer: ${customerName.trim()}`,
-      `Mobile: ${customerPhone.trim()}`,
-      `Delivery address: ${deliveryAddress.trim()}`,
-      `Current location: ${mapLink}`,
-      "",
-      "Order items:",
-      ...cartItems.map((item, index) => {
-        const lineTotal = (Number(item.price) || 0) * item.quantity;
-        const quantityInfo = item.quantityInfo?.trim();
-        return `${index + 1}. ${item.name}${quantityInfo ? ` (${quantityInfo})` : ""} — ${item.quantity} × ${formatCurrency(item.price)} = ${formatCurrency(lineTotal)} (${item.vendorName}, ${item.serviceName})`;
-      }),
-      `Total: ${formatCurrency(cartTotal)}`,
-      `Special instructions: ${specialInstructions.trim() || "None"}`
-    ].join("\n");
-    const url = `https://wa.me/916281407746?text=${encodeURIComponent(message)}`;
-    setWhatsappFallbackUrl(url);
-    const whatsappWindow = window.open(url, "_blank");
-    if (whatsappWindow) {
-      whatsappWindow.opener = null;
-      setOrderNotice("Your order is ready in WhatsApp. Review the details and tap Send to place it.");
-    } else {
-      setOrderNotice("Your browser blocked the WhatsApp window. Use the link below to continue.");
+    if (!cartItems.length || orderSubmitting) return;
+    if (requiresDeliveryAddress && !currentLocation) {
+      setLocationError("Capture your current location before placing the order.");
+      return;
+    }
+    const whatsappWindow = window.open("", "_blank");
+    if (whatsappWindow) whatsappWindow.opener = null;
+    setWhatsappPopupBlocked(!whatsappWindow);
+    setOrderSubmitting(true);
+    setOrderSubmissionError("");
+    try {
+      const response = await fetch(`${API_BASE}/orders`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          customerName: customerName.trim(),
+          phone: customerPhone.trim(),
+          address: requiresDeliveryAddress ? deliveryAddress.trim() : "Pickup & Drop service request",
+          total: cartTotal,
+          items: cartItems,
+          location: currentLocation,
+          specialInstructions: specialInstructions.trim()
+        })
+      });
+      const result: SavedOrder & { error?: string } = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not save your order.");
+      if (!Number.isInteger(result.id) || !Array.isArray(result.items)) throw new Error("Order saved, but its confirmation could not be loaded. Please contact the delivery team.");
+      setPlacedOrder(result);
+      if (whatsappWindow) whatsappWindow.location.href = orderWhatsAppUrl(result);
+    } catch (error) {
+      if (whatsappWindow && !whatsappWindow.closed) whatsappWindow.close();
+      setOrderSubmissionError(error instanceof Error ? error.message : "Could not save your order.");
+    } finally {
+      setOrderSubmitting(false);
     }
   };
 
@@ -340,14 +521,19 @@ function App() {
       setJobsScreen(currentHash === "#/jobs");
       setContactScreen(currentHash === "#/contact");
       const requestDashboard = currentHash === "#/admin-dashboard";
+      const requestOrders = currentHash === "#/orders";
       setAdminDashboard(requestDashboard && loggedIn);
+      setOrdersScreen(requestOrders && loggedIn && authUser?.role === "admin");
       if (requestDashboard && !loggedIn) setLoginOpen(true);
       if (requestDashboard && loggedIn) setLoginOpen(false);
+      if (requestOrders && !loggedIn) setLoginOpen(true);
+      if (requestOrders && loggedIn && authUser?.role === "admin") setLoginOpen(false);
+      if (requestOrders && loggedIn && authUser?.role !== "admin") window.location.hash = "/admin-dashboard";
     };
     window.addEventListener("hashchange", syncScreen);
     syncScreen();
     return () => window.removeEventListener("hashchange", syncScreen);
-  }, [loggedIn]);
+  }, [loggedIn, authUser?.role]);
 
   useEffect(() => {
     if (!authUser) {
@@ -360,6 +546,29 @@ function App() {
       .then((users: ManagedUser[]) => setManagedUsers(users))
       .catch((error: Error) => setMasterError(error.message));
   }, [authUser]);
+
+  useEffect(() => {
+    if (!ordersScreen || authUser?.role !== "admin") {
+      setOrdersLoading(false);
+      return;
+    }
+    let active = true;
+    setOrdersLoading(true);
+    setOrdersError("");
+    fetch(`${API_BASE}/orders`, { headers: authHeaders() })
+      .then(async (response) => {
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || `Could not load orders (HTTP ${response.status}).`);
+        return result;
+      })
+      .then((orders: SavedOrder[]) => {
+        if (!Array.isArray(orders)) throw new Error("The orders API returned invalid data.");
+        if (active) setOrdersList(orders);
+      })
+      .catch((error: Error) => { if (active) setOrdersError(error.message); })
+      .finally(() => { if (active) setOrdersLoading(false); });
+    return () => { active = false; };
+  }, [ordersScreen, authUser?.id, authUser?.role, ordersRefresh]);
 
   useEffect(() => {
     let active = true;
@@ -461,17 +670,9 @@ function App() {
     setDashboardItemsLoading(true);
     fetch(`${API_BASE}/services/vendors/${dashboardShopId}/items`)
       .then((response) => response.ok ? response.json() : Promise.reject(new Error("Could not load items for the selected shop.")))
-      .then((items: Array<{ id: number; name: string; price: string | number; quantity_info?: string | null; image_url?: string | null }>) => {
+      .then((items: ApiMenuItem[]) => {
         if (!Array.isArray(items)) throw new Error("The items API returned invalid data.");
-        if (active) {
-          setDashboardItems(items.map((item) => ({
-            id: item.id,
-            name: item.name,
-            price: String(item.price),
-            quantityInfo: item.quantity_info || "",
-            image: item.image_url || ""
-          })));
-        }
+        if (active) setDashboardItems(items.map(normalizeMenuItem));
       })
       .catch((error) => { if (active) setMasterError(error instanceof Error ? error.message : "Could not load items for the selected shop."); })
       .finally(() => { if (active) setDashboardItemsLoading(false); });
@@ -495,8 +696,79 @@ function App() {
     try { await loadVendorsForService(serviceName); } catch (error) { setMasterError((error as Error).message); }
   };
 
+  const addMedicineRequestToCart = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const details = medicineDetails.trim();
+    if (!isMedicineService(publicSelectedService)) return;
+    if (!details) {
+      setMedicineRequestError("Enter the required medicine details before adding this request.");
+      return;
+    }
+
+    setCartItems((current) => [...current, {
+      key: `medicine-request-${Date.now()}`,
+      itemId: 0,
+      vendorId: 0,
+      serviceName: publicSelectedService,
+      vendorName: "Medicine request",
+      name: "Medicine request",
+      price: "0",
+      quantityInfo: details,
+      quantity: 1,
+      customRequest: "medicine"
+    }]);
+    setMedicineDetails("");
+    setMedicineRequestError("");
+    setCartNotice("Medicine request added to cart.");
+    setCartOpen(true);
+    setPlacedOrder(null);
+  };
+
+  const addPickupDropRequestToCart = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!isPickupDropService(publicSelectedService)) return;
+    if (!pickupDetails.trim() || !dropDetails.trim()) {
+      setPickupDropError("Enter both pickup and drop details.");
+      return;
+    }
+    if (!pickupLocation || !dropLocation) {
+      if (!pickupLocation) setPickupLocationError("Capture the pickup location before adding to cart.");
+      if (!dropLocation) setDropLocationError("Capture the drop location before adding to cart.");
+      setPickupDropError("Capture both pickup and drop locations before adding to cart.");
+      return;
+    }
+
+    setCartItems((current) => [...current, {
+      key: `pickup-drop-${Date.now()}`,
+      itemId: 0,
+      vendorId: 0,
+      serviceName: publicSelectedService,
+      vendorName: "Pickup & Drop",
+      name: "Pickup & Drop request",
+      price: "0",
+      quantityInfo: "",
+      quantity: 1,
+      customRequest: "pickup-drop",
+      pickupDetails: pickupDetails.trim(),
+      dropDetails: dropDetails.trim(),
+      pickupLocation,
+      dropLocation
+    }]);
+    setPickupDetails("");
+    setDropDetails("");
+    setPickupLocation(null);
+    setDropLocation(null);
+    setPickupLocationError("");
+    setDropLocationError("");
+    setPickupDropError("");
+    setCartNotice("Pickup & Drop request added to cart.");
+    setCartOpen(true);
+    setPlacedOrder(null);
+  };
+
   const openServices = () => {
     setAdminDashboard(false);
+    setOrdersScreen(false);
     setServicesScreen(true);
     setJobsScreen(false);
     setContactScreen(false);
@@ -507,6 +779,16 @@ function App() {
     setCartOpen(false);
     setMenuOpen(false);
     window.location.hash = "/services";
+  };
+
+  const openOrders = () => {
+    setAdminDashboard(false);
+    setOrdersScreen(true);
+    setServicesScreen(false);
+    setJobsScreen(false);
+    setContactScreen(false);
+    setMenuOpen(false);
+    window.location.hash = "/orders";
   };
 
   const scrollDeliverySlider = (direction: "previous" | "next") => {
@@ -719,9 +1001,9 @@ function App() {
     const name = menuItemName.trim();
     if (!name || activeVendorId === null) return;
     const url = editingMenuItemId ? `${API_BASE}/services/items/${editingMenuItemId}` : `${API_BASE}/services/vendors/${activeVendorId}/items`;
-    let saved: { id: number; name: string; price: string | number; quantity_info?: string | null; image_url?: string | null };
+    let saved: ApiMenuItem;
     try {
-      const response = await fetch(url, { method: editingMenuItemId ? "PUT" : "POST", headers: { "Content-Type": "application/json", ...authHeaders() }, body: JSON.stringify({ name, price: menuItemPrice || 0, quantityInfo: menuItemQuantityInfo, imageUrl: menuItemImage }) });
+      const response = await fetch(url, { method: editingMenuItemId ? "PUT" : "POST", headers: { "Content-Type": "application/json", ...authHeaders() }, body: JSON.stringify({ name, price: menuItemPrice || 0, quantityInfo: menuItemQuantityInfo, imageUrl: menuItemImage, category: menuItemCategory }) });
       if (!response.ok) throw new Error("Could not save this item.");
       saved = await response.json();
     } catch (error) {
@@ -733,9 +1015,9 @@ function App() {
       [vendorService]: (current[vendorService] || []).map((vendor) => {
         if (vendor.id !== activeVendorId) return vendor;
         if (editingMenuItemId) {
-          return { ...vendor, items: vendor.items.map((item) => item.id === editingMenuItemId ? { id: saved.id, name: saved.name, price: String(saved.price), quantityInfo: saved.quantity_info || "", image: saved.image_url || "" } : item) };
+          return { ...vendor, items: vendor.items.map((item) => item.id === editingMenuItemId ? normalizeMenuItem(saved) : item) };
         }
-        return { ...vendor, items: [...vendor.items, { id: saved.id, name: saved.name, price: String(saved.price), quantityInfo: saved.quantity_info || "", image: saved.image_url || "" }] };
+        return { ...vendor, items: [...vendor.items, normalizeMenuItem(saved)] };
       })
     }));
     setEditingMenuItemId(null);
@@ -743,6 +1025,7 @@ function App() {
     setMenuItemPrice("");
     setMenuItemQuantityInfo("");
     setMenuItemImage("");
+    setMenuItemCategory(itemsMasterCategory === "All" ? "Food" : itemsMasterCategory);
     setItemFormOpen(false);
     setMasterError("");
     formElement.reset();
@@ -755,7 +1038,18 @@ function App() {
     setMenuItemPrice(item.price);
     setMenuItemQuantityInfo(item.quantityInfo);
     setMenuItemImage(item.image || "");
+    setMenuItemCategory(item.category);
     setItemFormOpen(true);
+  };
+
+  const closeItemForm = () => {
+    setEditingMenuItemId(null);
+    setMenuItemName("");
+    setMenuItemPrice("");
+    setMenuItemQuantityInfo("");
+    setMenuItemImage("");
+    setMenuItemCategory(itemsMasterCategory === "All" ? "Food" : itemsMasterCategory);
+    setItemFormOpen(false);
   };
 
   const deleteMenuItem = async (itemId: number) => {
@@ -774,6 +1068,43 @@ function App() {
     refreshDashboardStats();
   };
 
+  const updateMenuItemAvailability = async (item: MenuItem, inStock: boolean) => {
+    if (item.inStock === inStock || updatingMenuItemIds.includes(item.id)) return;
+    setUpdatingMenuItemIds((current) => [...current, item.id]);
+    try {
+      const response = await fetch(`${API_BASE}/services/items/${item.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        body: JSON.stringify({
+          name: item.name,
+          price: item.price,
+          quantityInfo: item.quantityInfo,
+          imageUrl: item.image || "",
+          category: item.category,
+          inStock
+        })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not update item availability.");
+      const updatedItem = normalizeMenuItem(result);
+      setVendorsByService((current) => Object.fromEntries(
+        Object.entries(current).map(([serviceName, vendors]) => [
+          serviceName,
+          vendors.map((vendor) => ({
+            ...vendor,
+            items: vendor.items.map((entry) => entry.id === item.id ? updatedItem : entry)
+          }))
+        ])
+      ));
+      setDashboardItems((current) => current.map((entry) => entry.id === item.id ? updatedItem : entry));
+      setMasterError("");
+    } catch (error) {
+      setMasterError(error instanceof Error ? error.message : "Could not update item availability.");
+    } finally {
+      setUpdatingMenuItemIds((current) => current.filter((id) => id !== item.id));
+    }
+  };
+
   const selectVendor = async (vendorId: number, serviceName = vendorService) => {
     if (activeVendorId === vendorId) {
       setActiveVendorId(null);
@@ -789,7 +1120,7 @@ function App() {
         ...current,
         [serviceName]: (current[serviceName] || []).map((vendor) =>
           vendor.id === vendorId
-            ? { ...vendor, items: items.map((item: { id: number; name: string; price: string | number; quantity_info?: string | null; image_url?: string | null }) => ({ id: item.id, name: item.name, price: String(item.price), quantityInfo: item.quantity_info || "", image: item.image_url || "" })) }
+            ? { ...vendor, items: items.map(normalizeMenuItem) }
             : vendor
         )
       }));
@@ -803,6 +1134,7 @@ function App() {
     setMenuItemPrice("");
     setMenuItemQuantityInfo("");
     setMenuItemImage("");
+    setMenuItemCategory(itemsMasterCategory === "All" ? "Food" : itemsMasterCategory);
     setItemFormOpen(false);
     setMasterError("");
     if (vendorId === null) {
@@ -824,13 +1156,7 @@ function App() {
           vendor.id === vendorId
             ? {
                 ...vendor,
-                items: items.map((item: { id: number; name: string; price: string | number; quantity_info?: string | null; image_url?: string | null }) => ({
-                  id: item.id,
-                  name: item.name,
-                  price: String(item.price),
-                  quantityInfo: item.quantity_info || "",
-                  image: item.image_url || ""
-                }))
+              items: items.map(normalizeMenuItem)
               }
             : vendor
         )
@@ -915,7 +1241,32 @@ function App() {
     setUserModalOpen(true);
   };
 
-  const openAddUser = (role: "admin" | "stock_manager") => {
+  const canDeactivateManagedUser = (user: ManagedUser) =>
+    user.id !== authUser?.id &&
+    !(user.role === "admin" && user.active && managedUsers.filter((entry) => entry.role === "admin" && entry.active).length <= 1);
+
+  const updateManagedUserStatus = async (user: ManagedUser, active: boolean) => {
+    if (user.active === active || userStatusUpdatingIds.includes(user.id)) return;
+    if (!active && !canDeactivateManagedUser(user)) return;
+    setUserStatusUpdatingIds((current) => [...current, user.id]);
+    try {
+      const response = await fetch(`${API_BASE}/users/${user.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        body: JSON.stringify({ username: user.username, role: user.role, active })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not update this account's status.");
+      setManagedUsers((current) => current.map((entry) => entry.id === user.id ? result : entry));
+      setMasterError("");
+    } catch (error) {
+      setMasterError(error instanceof Error ? error.message : "Could not update this account's status.");
+    } finally {
+      setUserStatusUpdatingIds((current) => current.filter((id) => id !== user.id));
+    }
+  };
+
+  const openAddUser = (role: AccountRole) => {
     setEditingUserId(null);
     setUserName("");
     setUserPassword("");
@@ -974,7 +1325,7 @@ function App() {
   };
 
   const deleteManagedUser = async (user: ManagedUser) => {
-    if (!window.confirm(`Delete the ${user.role === "admin" ? "Admin" : "Stock Manager"} account "${user.username}"?`)) return;
+    if (!window.confirm(`Delete the ${accountRoleLabel(user.role)} account "${user.username}"?`)) return;
     try {
       const response = await fetch(`${API_BASE}/users/${user.id}`, { method: "DELETE", headers: authHeaders() });
       if (!response.ok) {
@@ -1020,8 +1371,6 @@ function App() {
         <button className="login-icon" type="button" title="Admin / Stock Master Login" aria-label="Admin / Stock Master Login" onClick={() => { setLoginError(""); setLoginOpen(true); }}>👤</button>
         <button className="cart" type="button" aria-label={`${cartCount} ${cartCount === 1 ? "item" : "items"} in cart`} aria-expanded={cartOpen} onClick={() => {
           setCartOpen(true);
-          setOrderNotice("");
-          setWhatsappFallbackUrl("");
         }}>🛒 <b>{cartCount}</b></button>
       </header>
 
@@ -1032,7 +1381,7 @@ function App() {
               <div>
                 <p className="eyebrow">YOUR ORDER</p>
                 <h2 id="cart-title">Shopping cart <small>({cartCount})</small></h2>
-                {cartItems.length > 0 && <button className="cart-clear" type="button" onClick={clearCart}>Clear cart</button>}
+                {cartItems.length > 0 && !placedOrder && <button className="cart-clear" type="button" onClick={clearCart}>Clear cart</button>}
               </div>
               <button className="cart-close" type="button" aria-label="Close cart" onClick={() => setCartOpen(false)}>×</button>
             </div>
@@ -1044,17 +1393,24 @@ function App() {
                       {item.image ? <img src={item.image} alt="" /> : <div className="cart-item-placeholder">Item</div>}
                       <div className="cart-item-details">
                         <b>{item.name}</b>
-                        <small>{item.vendorName} · {item.serviceName}</small>
+                        <small>{item.customRequest === "pickup-drop" ? item.serviceName : `${item.vendorName} · ${item.serviceName}`}</small>
                         {item.quantityInfo && <small>{item.quantityInfo}</small>}
-                        <strong className="currency-amount">{formatCurrency(item.price)} each</strong>
+                        {item.pickupDetails && <small>Pickup: {item.pickupDetails}</small>}
+                        {item.pickupLocation && <small><a className="cart-request-location" href={`https://www.google.com/maps?q=${item.pickupLocation.latitude},${item.pickupLocation.longitude}`} target="_blank" rel="noreferrer">View pickup location</a></small>}
+                        {item.dropDetails && <small>Drop: {item.dropDetails}</small>}
+                        {item.dropLocation && <small><a className="cart-request-location" href={`https://www.google.com/maps?q=${item.dropLocation.latitude},${item.dropLocation.longitude}`} target="_blank" rel="noreferrer">View drop location</a></small>}
+                        <strong className={item.customRequest ? "" : "currency-amount"}>{item.customRequest ? "Price to be confirmed" : `${formatCurrency(item.price)} each`}</strong>
+                        {item.shopDetails && <small>Shop details: {item.shopDetails}</small>}
                       </div>
                       <div className="cart-item-controls">
-                        <div className="cart-item-quantity" aria-label={`Quantity for ${item.name}`}>
-                          <button type="button" aria-label={`Decrease ${item.name} cart quantity`} disabled={item.quantity <= 1} onClick={() => updateCartQuantity(item.key, item.quantity - 1)}>−</button>
-                          <span aria-live="polite">{item.quantity}</span>
-                          <button type="button" aria-label={`Increase ${item.name} cart quantity`} onClick={() => updateCartQuantity(item.key, item.quantity + 1)}>+</button>
-                        </div>
-                        <button className="cart-remove" type="button" onClick={() => removeCartItem(item.key)}>Remove</button>
+                        {item.customRequest
+                          ? <span className="cart-custom-request-label">Custom request</span>
+                          : <div className="cart-item-quantity" aria-label={`Quantity for ${item.name}`}>
+                              <button type="button" aria-label={`Decrease ${item.name} cart quantity`} disabled={Boolean(placedOrder) || item.quantity <= 1} onClick={() => updateCartQuantity(item.key, item.quantity - 1)}>−</button>
+                              <span aria-live="polite">{item.quantity}</span>
+                              <button type="button" aria-label={`Increase ${item.name} cart quantity`} disabled={Boolean(placedOrder)} onClick={() => updateCartQuantity(item.key, item.quantity + 1)}>+</button>
+                            </div>}
+                        {!placedOrder && <button className="cart-remove" type="button" onClick={() => removeCartItem(item.key)}>Remove</button>}
                       </div>
                     </article>
                   ))}
@@ -1065,45 +1421,62 @@ function App() {
                     {cartItems.map((item) => (
                       <div className="cart-price-row" key={item.key}>
                         <span>{item.name} × {item.quantity}</span>
-                        <strong className="currency-amount">{formatCurrency((Number(item.price) || 0) * item.quantity)}</strong>
+                        <strong className={item.customRequest ? "" : "currency-amount"}>{cartPriceLabel(item)}</strong>
                       </div>
                     ))}
                   </div>
                   <div className="cart-total-quantity"><span>Quantity</span><strong>{cartCount} {cartCount === 1 ? "item" : "items"}</strong></div>
                   <p className="cart-delivery-note">Delivery charges will apply based on distance and are not included in the item total.</p>
-                  <div className="cart-total-main"><span>Total Amount</span><strong className="currency-amount">{formatCurrency(cartTotal)}</strong></div>
+                  <div className="cart-total-main"><span>{hasMedicineRequest || hasPickupDropRequest ? "Known item total" : "Total Amount"}</span><strong className="currency-amount">{formatCurrency(cartTotal)}</strong></div>
+                  {hasMedicineRequest && <p className="cart-delivery-note">Medicine request prices will be confirmed by the pharmacy. The shown total excludes these requests.</p>}
+                  {hasPickupDropRequest && <p className="cart-delivery-note">Pickup &amp; Drop service pricing will be confirmed by the delivery team. The shown total excludes this request.</p>}
                 </div>
-                <form className="cart-checkout-form" onSubmit={placeOrderOnWhatsApp} onChange={() => { setOrderNotice(""); setWhatsappFallbackUrl(""); }}>
-                  <h3>Delivery details</h3>
+                {placedOrder ? (
+                  <section className="cart-order-confirmation" role="status" aria-live="polite">
+                    <span className="cart-order-confirmation-icon" aria-hidden="true">✓</span>
+                    <h3>Order placed successfully!</h3>
+                    <p>Order <b>#{placedOrder.id}</b> has been saved. Our delivery team will contact you shortly.</p>
+                    {whatsappPopupBlocked
+                      ? <p className="cart-location-error" role="alert">WhatsApp did not open automatically. Use the button below to open your order message.</p>
+                      : <p role="status">WhatsApp opened with your order details. Review the message and tap Send.</p>}
+                    <div className="cart-confirmation-details">
+                      <p><b>Customer</b><span>{placedOrder.customer_name} · {placedOrder.phone}</span></p>
+                      <p><b>Address</b><span>{placedOrder.address}</span></p>
+                      {placedOrder.location && <p><b>Live location</b><a href={`https://www.google.com/maps?q=${placedOrder.location.latitude},${placedOrder.location.longitude}`} target="_blank" rel="noreferrer">View map</a></p>}
+                    </div>
+                    <a className="order-whatsapp-button" href={orderWhatsAppUrl(placedOrder)} target="_blank" rel="noopener noreferrer">Send order details on WhatsApp</a>
+                    <button className="primary-button" type="button" onClick={() => { clearCart(); openServices(); }}>Start another order</button>
+                  </section>
+                ) : <form className="cart-checkout-form" onSubmit={submitOrder} onChange={() => setOrderSubmissionError("")}>
+                  <h3>{requiresDeliveryAddress ? "Delivery details" : "Contact details"}</h3>
                   <label>Customer name
                     <input name="customerName" autoComplete="name" required value={customerName} onChange={(event) => setCustomerName(event.target.value)} />
                   </label>
                   <label>Mobile number
                     <input name="customerPhone" type="tel" inputMode="numeric" autoComplete="tel" pattern="[0-9]{10}" maxLength={10} title="Enter a 10-digit mobile number." required value={customerPhone} onChange={(event) => setCustomerPhone(event.target.value)} />
                   </label>
-                  <label className="cart-form-wide">Delivery address
-                    <textarea name="deliveryAddress" autoComplete="street-address" required value={deliveryAddress} onChange={(event) => setDeliveryAddress(event.target.value)} placeholder="House number, street, area, town" />
-                  </label>
-                  <div className="cart-location-field cart-form-wide">
-                    <div><b>Current location</b><small>Optional GPS pin to help the delivery partner find you.</small></div>
-                    <button className="secondary-button" type="button" onClick={captureCurrentLocation} disabled={locationLoading}>
-                      {locationLoading ? "Capturing..." : currentLocation ? "Refresh location" : "Capture location"}
-                    </button>
-                  </div>
-                  {locationError && <p className="cart-location-error cart-form-wide" role="alert">{locationError}</p>}
-                  {currentLocation && <p className="cart-location-success cart-form-wide" role="status">
-                    Location captured ({currentLocation.latitude.toFixed(5)}, {currentLocation.longitude.toFixed(5)}).{" "}
-                    <a href={`https://www.google.com/maps?q=${currentLocation.latitude},${currentLocation.longitude}`} target="_blank" rel="noreferrer">View map</a>
-                  </p>}
+                  {requiresDeliveryAddress && <>
+                    <label className="cart-form-wide">Delivery address <span className="required-indicator" aria-hidden="true">*</span>
+                      <textarea name="deliveryAddress" autoComplete="street-address" required value={deliveryAddress} onChange={(event) => setDeliveryAddress(event.target.value)} placeholder="House number, street, area, town" />
+                    </label>
+                    <div className="cart-location-field cart-form-wide" role="group" aria-label="Required current location">
+                      <div><b>Current location <span className="required-indicator" aria-hidden="true">*</span></b><small>Required GPS pin for delivery.</small></div>
+                      <button className="secondary-button" type="button" aria-label="Capture required current location" onClick={captureCurrentLocation} disabled={locationLoading}>
+                        {locationLoading ? "Capturing..." : currentLocation ? "Refresh location" : "Capture location"}
+                      </button>
+                    </div>
+                    {locationError && <p className="cart-location-error cart-form-wide" role="alert">{locationError}</p>}
+                    {currentLocation && <p className="cart-location-success cart-form-wide" role="status">
+                      Location captured ({currentLocation.latitude.toFixed(5)}, {currentLocation.longitude.toFixed(5)}).{" "}
+                      <a href={`https://www.google.com/maps?q=${currentLocation.latitude},${currentLocation.longitude}`} target="_blank" rel="noreferrer">View map</a>
+                    </p>}
+                  </>}
                   <label className="cart-form-wide">Special instructions
                     <textarea name="specialInstructions" value={specialInstructions} onChange={(event) => setSpecialInstructions(event.target.value)} placeholder="Landmark, preferred delivery notes, etc. (optional)" />
                   </label>
-                  <button className="primary-button cart-place-order cart-form-wide" type="submit">Place order on WhatsApp →</button>
-                  {orderNotice && <p className="cart-order-message cart-form-wide" role="status">{orderNotice}</p>}
-                  {whatsappFallbackUrl && <a className="cart-fallback-link cart-form-wide" href={whatsappFallbackUrl} target="_blank" rel="noreferrer">Open WhatsApp to send your order</a>}
-                  {orderNotice && <button className="cart-order-complete cart-form-wide" type="button" onClick={confirmOrderSent}>I've sent the order - clear cart</button>}
-                  <small className="cart-whatsapp-note cart-form-wide">After sending your order in WhatsApp, return here and confirm to clear your cart.</small>
-                </form>
+                  {orderSubmissionError && <p className="cart-location-error cart-form-wide" role="alert">{orderSubmissionError}</p>}
+                  <button className="primary-button cart-place-order cart-form-wide" type="submit" disabled={orderSubmitting}>{orderSubmitting ? "Placing order..." : "Place order"}</button>
+                </form>}
               </>
             ) : (
               <div className="cart-empty">
@@ -1124,7 +1497,7 @@ function App() {
               <span className="login-avatar">✓</span>
               <p className="eyebrow">LOGIN SUCCESSFUL</p>
               <h2>Welcome, {authUser?.username}</h2>
-              <p>{authUser?.role === "admin" ? "Admin · Full application access" : "Stock Manager · Item Master access"}</p>
+              <p>{authUser?.role === "admin" ? "Admin · Full application access" : authUser?.role === "stock_manager" ? "Stock Manager · Item Master access" : "Delivery Boy · Delivery dashboard access"}</p>
               <button className="primary-button" type="button" onClick={logout}>Logout</button>
             </div>
           ) : (
@@ -1132,9 +1505,9 @@ function App() {
             <button className="login-close" type="button" aria-label="Close login" onClick={() => setLoginOpen(false)}>×</button>
             <span className="login-avatar">👤</span>
             <p className="eyebrow">{setupRequired ? "FIRST-TIME SETUP" : "ACCOUNT LOGIN"}</p>
-            <h2>{setupRequired ? "Create the first Admin account" : "Admin / Stock Manager Login"}</h2>
+            <h2>{setupRequired ? "Create the first Admin account" : "Admin / Stock Manager / Delivery Boy Login"}</h2>
             {setupRequired && <p>Create a secure Admin account to initialize application access.</p>}
-            {!setupRequired && <label>Login as<select name="role" defaultValue="admin"><option value="admin">Admin</option><option value="stock_manager">Stock Manager</option></select></label>}
+            {!setupRequired && <label>Login as<select name="role" defaultValue="admin"><option value="admin">Admin</option><option value="stock_manager">Stock Manager</option><option value="delivery_boy">Delivery Boy</option></select></label>}
             <label>Username<input name="username" required minLength={3} maxLength={80} placeholder="Enter username" /></label>
             <label>Password<input name="password" required minLength={setupRequired ? 8 : undefined} type="password" placeholder={setupRequired ? "At least 8 characters" : "Enter password"} /></label>
             {loginError && <p className="login-error">{loginError}</p>}
@@ -1149,9 +1522,9 @@ function App() {
           <form className="login-panel" onSubmit={saveManagedUser} onClick={(event) => event.stopPropagation()}>
             <button className="login-close" type="button" aria-label="Close account form" onClick={resetUserForm}>×</button>
             <p className="eyebrow">ADMIN MASTER</p>
-            <h2>{editingUserId ? "Edit Account" : `Create ${userRole === "admin" ? "Admin" : "Stock Manager"} Account`}</h2>
+            <h2>{editingUserId ? "Edit Account" : `Create ${accountRoleLabel(userRole)} Account`}</h2>
             <label>Username<input required minLength={3} maxLength={80} value={userName} onChange={(event) => setUserName(event.target.value)} /></label>
-            <label>Role<select value={userRole} onChange={(event) => setUserRole(event.target.value as "admin" | "stock_manager")}><option value="admin">Admin</option><option value="stock_manager">Stock Manager</option></select></label>
+            <label>Role<select value={userRole} onChange={(event) => setUserRole(event.target.value as AccountRole)}><option value="admin">Admin</option><option value="stock_manager">Stock Manager</option><option value="delivery_boy">Delivery Boy</option></select></label>
             <label>Password<input type="password" minLength={8} required={!editingUserId} value={userPassword} onChange={(event) => setUserPassword(event.target.value)} placeholder={editingUserId ? "Leave blank to keep current" : "At least 8 characters"} /></label>
             <label className="account-active"><input type="checkbox" checked={userActive} onChange={(event) => setUserActive(event.target.checked)} /> Active account</label>
             {masterError && <p className="master-error" role="alert">{masterError}</p>}
@@ -1199,12 +1572,65 @@ function App() {
       )}
 
       <main>
-        {adminDashboard ? (
+        {ordersScreen ? (
+          <section className="orders-screen">
+            <div className="orders-heading">
+              <div><p className="eyebrow">ORDER MANAGEMENT</p><h1>Order details</h1></div>
+              <div className="orders-heading-actions">
+                <button className="secondary-button" type="button" onClick={() => setOrdersRefresh((current) => current + 1)} disabled={ordersLoading}>Refresh</button>
+                <button className="primary-button" type="button" onClick={() => { setOrdersScreen(false); window.location.hash = "/admin-dashboard"; }}>← Dashboard</button>
+              </div>
+            </div>
+            {ordersLoading && <p className="orders-state">Loading orders...</p>}
+            {ordersError && <p className="orders-error" role="alert">{ordersError}</p>}
+            {!ordersLoading && !ordersError && !ordersList.length && <div className="orders-empty"><b>No orders yet</b><p>Customer orders will appear here after checkout.</p></div>}
+            <div className="orders-list">
+              {ordersList.map((order) => (
+                <article className="order-card" key={order.id}>
+                  <div className="order-card-heading">
+                    <div><p className="eyebrow">ORDER #{order.id}</p><h2>{formatOrderDate(order.created_at)}</h2></div>
+                    <div className="order-card-heading-actions">
+                      <span className={`order-status order-status-${order.status.toLowerCase()}`}>{order.status}</span>
+                      <a className="order-whatsapp-button" href={orderWhatsAppUrl(order)} target="_blank" rel="noopener noreferrer" aria-label={`Send order ${order.id} details on WhatsApp`}>Send details on WhatsApp</a>
+                    </div>
+                  </div>
+                  <div className="order-customer-grid">
+                    <p><b>Customer</b><span>{order.customer_name}</span></p>
+                    <p><b>Phone</b><a href={`tel:${order.phone}`}>{order.phone}</a></p>
+                    <p><b>Address</b><span>{order.address}</span></p>
+                    {order.location && <p><b>Delivery location</b><a href={`https://www.google.com/maps?q=${order.location.latitude},${order.location.longitude}`} target="_blank" rel="noreferrer">View map ({order.location.latitude.toFixed(5)}, {order.location.longitude.toFixed(5)})</a></p>}
+                  </div>
+                  <div className="order-items">
+                    <h3>Items</h3>
+                    {order.items.map((item, index) => (
+                      <div className="order-item" key={`${order.id}-${index}`}>
+                        <div>
+                          <b>{item.name}</b>
+                          <span>{item.customRequest === "pickup-drop" ? item.serviceName : `${item.vendorName} · ${item.serviceName}`}</span>
+                          {item.quantityInfo && <span>{item.quantityInfo}</span>}
+                          {item.shopDetails && <span>Shop details: {item.shopDetails}</span>}
+                          {item.pickupDetails && <span>Pickup: {item.pickupDetails}</span>}
+                          {item.pickupLocation && <a href={`https://www.google.com/maps?q=${item.pickupLocation.latitude},${item.pickupLocation.longitude}`} target="_blank" rel="noreferrer">View pickup location</a>}
+                          {item.dropDetails && <span>Drop: {item.dropDetails}</span>}
+                          {item.dropLocation && <a href={`https://www.google.com/maps?q=${item.dropLocation.latitude},${item.dropLocation.longitude}`} target="_blank" rel="noreferrer">View drop location</a>}
+                        </div>
+                        <span>{item.customRequest ? "Price to be confirmed" : `${item.quantity} × ${formatCurrency(item.price)}`}</span>
+                      </div>
+                    ))}
+                  </div>
+                  {order.special_instructions && <p className="order-instructions"><b>Special instructions:</b> {order.special_instructions}</p>}
+                  <div className="order-total"><span>Total</span><strong>{formatCurrency(order.total)}</strong></div>
+                </article>
+              ))}
+            </div>
+          </section>
+        ) : adminDashboard ? (
           <section className="admin-dashboard">
             <div className="dashboard-heading">
               <div><p className="eyebrow">{isAdmin ? "ADMIN CONTROL" : "STOCK MANAGEMENT"}</p><h1>{isAdmin ? "Masters Dashboard" : "Stock Manager"}</h1></div>
               <div className="dashboard-account">
                 <span>{authUser?.username} · {isAdmin ? "Admin" : "Stock Manager"}</span>
+                {isAdmin && <button className="dashboard-orders-button" type="button" onClick={openOrders}>Orders</button>}
                 <button type="button" onClick={logout}>Log out</button>
               </div>
             </div>
@@ -1248,10 +1674,14 @@ function App() {
                 <div className="user-list">
                   {managedUsers.filter((user) => user.role === "admin").map((user) => (
                     <article className="user-row" key={user.id}>
-                      <div><b>{user.username}</b><small>Admin · {user.active ? "Active" : "Disabled"}</small></div>
+                      <div><b>{user.username}</b><small>Admin · {user.active ? "Active" : "Inactive"}</small></div>
                       <div className="user-row-actions">
-                        <button type="button" onClick={() => editManagedUser(user)}>Edit</button>
-                        <button type="button" onClick={() => deleteManagedUser(user)}>Delete</button>
+                        <div className="user-status-actions" role="group" aria-label={`${user.username} account status`}>
+                          <button type="button" className={user.active ? "user-status-button is-active" : "user-status-button"} aria-pressed={user.active} disabled={user.active || userStatusUpdatingIds.includes(user.id)} onClick={() => updateManagedUserStatus(user, true)}>Active</button>
+                          <button type="button" className={!user.active ? "user-status-button is-inactive" : "user-status-button"} aria-pressed={!user.active} disabled={!user.active || userStatusUpdatingIds.includes(user.id) || !canDeactivateManagedUser(user)} onClick={() => updateManagedUserStatus(user, false)}>Inactive</button>
+                        </div>
+                        <ActionIconButton action="edit" label={`Edit ${user.username} account`} onClick={() => editManagedUser(user)} />
+                        <ActionIconButton action="delete" label={`Delete ${user.username} account`} onClick={() => deleteManagedUser(user)} />
                       </div>
                     </article>
                   ))}
@@ -1267,10 +1697,14 @@ function App() {
               <div className="user-list">
                 {managedUsers.filter((user) => user.role === "stock_manager").map((user) => (
                   <article className="user-row" key={user.id}>
-                    <div><b>{user.username}</b><small>Stock Manager · {user.active ? "Active" : "Disabled"}</small></div>
+                    <div><b>{user.username}</b><small>Stock Manager · {user.active ? "Active" : "Inactive"}</small></div>
                     <div className="user-row-actions">
-                      <button type="button" onClick={() => editManagedUser(user)}>Edit</button>
-                      <button type="button" onClick={() => deleteManagedUser(user)}>Delete</button>
+                      <div className="user-status-actions" role="group" aria-label={`${user.username} account status`}>
+                        <button type="button" className={user.active ? "user-status-button is-active" : "user-status-button"} aria-pressed={user.active} disabled={user.active || userStatusUpdatingIds.includes(user.id)} onClick={() => updateManagedUserStatus(user, true)}>Active</button>
+                        <button type="button" className={!user.active ? "user-status-button is-inactive" : "user-status-button"} aria-pressed={!user.active} disabled={!user.active || userStatusUpdatingIds.includes(user.id) || !canDeactivateManagedUser(user)} onClick={() => updateManagedUserStatus(user, false)}>Inactive</button>
+                      </div>
+                      <ActionIconButton action="edit" label={`Edit ${user.username} account`} onClick={() => editManagedUser(user)} />
+                      <ActionIconButton action="delete" label={`Delete ${user.username} account`} onClick={() => deleteManagedUser(user)} />
                     </div>
                   </article>
                 ))}
@@ -1282,11 +1716,11 @@ function App() {
               <summary className="master-summary"><span><small>MASTER 03</small><b>Service Master</b></span><i aria-hidden="true">⌄</i></summary>
               <div className="dashboard-actions">
                 <p className="master-description">Add services and control which ones are accepting orders.</p>
-                <button type="button" className="primary-button" onClick={openAddService}>+ Add Service</button>
+                {canCreateService() && <button type="button" className="primary-button" onClick={openAddService}>+ Add Service</button>}
               </div>
               <div className="dashboard-services">
                 {servicesLoading && <p className="master-empty">Loading services from the database...</p>}
-                {managedServices.map((service) => (
+                {managedServices.filter((service) => service.id !== undefined && canManageService(service.id)).map((service) => (
                   <article key={service.name}>
                     {service.image && <img className="managed-service-logo" src={service.image} alt="" />}
                     <div><b>{service.name}</b><small>{serviceStatus[service.name] ? "Accepting orders" : "Service paused"}</small></div>
@@ -1299,12 +1733,12 @@ function App() {
                       {serviceStatus[service.name] ? "Active" : "Paused"}
                     </button>
                     <div className="service-actions">
-                      <button type="button" onClick={() => openEditService(service.name, service.image)}>Edit</button>
-                      <button type="button" onClick={() => deleteService(service.name)}>Delete</button>
+                      <ActionIconButton action="edit" label={`Edit ${service.name} service`} onClick={() => openEditService(service.name, service.image)} />
+                      <ActionIconButton action="delete" label={`Delete ${service.name} service`} onClick={() => deleteService(service.name)} />
                     </div>
                   </article>
                 ))}
-                {!servicesLoading && !managedServices.length && <p className="master-empty">No services found in the database.</p>}
+                {!servicesLoading && !managedServices.some((service) => service.id !== undefined && canManageService(service.id)) && <p className="master-empty">No services are assigned to this account.</p>}
               </div>
             </details>}
 
@@ -1318,22 +1752,22 @@ function App() {
                       {managedServices.map((service) => <option key={service.name} value={service.name}>{service.name}</option>)}
                     </select>
                   </label>
-                  <button type="button" className="primary-button" disabled={!shopMasterService} onClick={() => openVendorManager(shopMasterService)}>+ Add Shop / Restaurant</button>
+                  {canCreateStore(managedServices.find((service) => service.name === shopMasterService)?.id ?? -1) && <button type="button" className="primary-button" disabled={!shopMasterService} onClick={() => openVendorManager(shopMasterService)}>+ Add Shop / Restaurant</button>}
                 </div>
               </div>
               <div className="master-card-grid">
                 {vendorsLoadingByService[shopMasterService] && <p className="master-empty">Loading shops from the database...</p>}
-                {(vendorsByService[shopMasterService] || []).map((vendor) => (
+                {(vendorsByService[shopMasterService] || []).filter((vendor) => canManageStore(managedServices.find((service) => service.name === shopMasterService)?.id ?? -1, vendor.id)).map((vendor) => (
                   <article className="master-card" key={vendor.id}>
                     {vendor.image ? <img src={vendor.image} alt={vendor.name} /> : <div className="master-image-placeholder">Shop</div>}
                     <div className="master-card-content"><b>{vendor.name}</b><small>{vendor.address || "Address not added"}</small></div>
                     <div className="master-card-actions">
-                      <button type="button" onClick={() => editVendor(vendor, shopMasterService)}>Edit</button>
-                      <button type="button" onClick={() => deleteVendor(vendor.id, shopMasterService)}>Delete</button>
+                      {canManageStore(managedServices.find((service) => service.name === shopMasterService)?.id ?? -1, vendor.id) && <ActionIconButton action="edit" label={`Edit ${vendor.name}`} onClick={() => editVendor(vendor, shopMasterService)} />}
+                      {canManageStore(managedServices.find((service) => service.name === shopMasterService)?.id ?? -1, vendor.id) && <ActionIconButton action="delete" label={`Delete ${vendor.name}`} onClick={() => deleteVendor(vendor.id, shopMasterService)} />}
                     </div>
                   </article>
                 ))}
-                {shopMasterService && !vendorsLoadingByService[shopMasterService] && !(vendorsByService[shopMasterService] || []).length && <p className="master-empty">No shops in this service yet.</p>}
+                {shopMasterService && !vendorsLoadingByService[shopMasterService] && !(vendorsByService[shopMasterService] || []).some((vendor) => canManageStore(managedServices.find((service) => service.name === shopMasterService)?.id ?? -1, vendor.id)) && <p className="master-empty">No stores are assigned to this account in this service.</p>}
               </div>
             </details>}
 
@@ -1365,55 +1799,66 @@ function App() {
                       {(vendorsByService[itemsMasterService] || []).map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}
                     </select>
                   </label>
+                  <label>Category
+                    <select value={itemsMasterCategory} onChange={(event) => setItemsMasterCategory(event.target.value as ItemCategory | "All")}>
+                      <option value="All">All categories</option>
+                      {ITEM_CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}
+                    </select>
+                  </label>
                 </div>
               </div>
               {itemsMasterVendorId !== null ? (
                 <>
                   <div className="item-master-toolbar">
                     <p className="master-description">{editingMenuItemId ? "Update this product's details." : "Manage products for the selected shop."}</p>
-                    {!itemFormOpen && <button type="button" className="primary-button" onClick={() => {
+                    {!itemFormOpen && itemsMasterServiceId !== undefined && canCreateItem(itemsMasterServiceId, itemsMasterVendorId) && <button type="button" className="primary-button" onClick={() => {
                       setEditingMenuItemId(null);
                       setMenuItemName("");
                       setMenuItemPrice("");
                       setMenuItemQuantityInfo("");
                       setMenuItemImage("");
+                      setMenuItemCategory(itemsMasterCategory === "All" ? "Food" : itemsMasterCategory);
                       setItemFormOpen(true);
                     }}>+ Add Item</button>}
                   </div>
                   <div className="master-card-grid item-master-grid">
                     {itemsLoading && <p className="master-empty">Loading items from the database...</p>}
-                    {((vendorsByService[itemsMasterService] || []).find((vendor) => vendor.id === itemsMasterVendorId)?.items || []).map((item) => (
+                    {filteredShopItems.map((item) => (
                       <article className="master-card" key={item.id}>
                         {item.image ? <img src={item.image} alt={item.name} /> : <div className="master-image-placeholder">Item</div>}
                         <div className="master-card-content"><b>{item.name}</b><small><span className="currency-amount">{formatCurrency(item.price)}</span>{item.quantityInfo ? ` · ${item.quantityInfo}` : ""}</small></div>
                         <div className="master-card-actions">
-                          <button type="button" onClick={() => editMenuItem(item)}>Edit</button>
-                          <button type="button" onClick={() => deleteMenuItem(item.id)}>Delete</button>
+                          {itemsMasterServiceId !== undefined && canManageItem(itemsMasterServiceId, itemsMasterVendorId, item.id) && <>
+                            <div className="item-stock-actions" role="group" aria-label={`${item.name} availability`}>
+                              <button type="button" className={item.inStock ? "item-stock-button is-in-stock" : "item-stock-button"} aria-pressed={item.inStock} disabled={item.inStock || updatingMenuItemIds.includes(item.id)} onClick={() => updateMenuItemAvailability(item, true)}>In stock</button>
+                              <button type="button" className={!item.inStock ? "item-stock-button is-out-of-stock" : "item-stock-button"} aria-pressed={!item.inStock} disabled={!item.inStock || updatingMenuItemIds.includes(item.id)} onClick={() => updateMenuItemAvailability(item, false)}>Out of stock</button>
+                            </div>
+                            <ActionIconButton action="edit" label={`Edit ${item.name}`} onClick={() => editMenuItem(item)} />
+                            <ActionIconButton action="delete" label={`Delete ${item.name}`} onClick={() => deleteMenuItem(item.id)} />
+                          </>}
                         </div>
                       </article>
                     ))}
-                    {!itemsLoading && !(vendorsByService[itemsMasterService] || []).find((vendor) => vendor.id === itemsMasterVendorId)?.items.length && <p className="master-empty">No items for this shop yet.</p>}
+                    {!itemsLoading && !filteredShopItems.length && <p className="master-empty">{selectedShopItems.length ? "No items in this category are assigned to this account." : "No items for this shop yet."}</p>}
                   </div>
-                  {itemFormOpen && <form className="item-master-form" onSubmit={saveMenuItem}>
-                    <h3>{editingMenuItemId ? "Edit Item" : "Add Item"}</h3>
-                    <label>Item name<input required value={menuItemName} onChange={(event) => setMenuItemName(event.target.value)} /></label>
-                    <label>Price (<span className="currency-amount">₹</span>)<input type="number" min="0" step="0.01" value={menuItemPrice} onChange={(event) => setMenuItemPrice(event.target.value)} /></label>
-                    <label>Quantity info<input required value={menuItemQuantityInfo} onChange={(event) => setMenuItemQuantityInfo(event.target.value)} placeholder="e.g., serves 1 person, 500 ml, 1 kg" /></label>
-                    <label>Image URL<input value={menuItemImage} onChange={(event) => setMenuItemImage(event.target.value)} placeholder="https://..." /></label>
-                    <label>Or upload item image<input type="file" accept="image/*" onChange={(event) => readImageFile(event.currentTarget.files?.[0], setMenuItemImage)} /></label>
-                    {menuItemImage && <img className="service-image-preview" src={menuItemImage} alt="Item preview" />}
-                    <div className="item-master-form-actions">
-                      <button type="submit" className="primary-button">{editingMenuItemId ? "Save Item" : "Add Item"}</button>
-                      <button type="button" className="secondary-button" onClick={() => {
-                        setEditingMenuItemId(null);
-                        setMenuItemName("");
-                        setMenuItemPrice("");
-                        setMenuItemQuantityInfo("");
-                        setMenuItemImage("");
-                        setItemFormOpen(false);
-                      }}>Cancel</button>
-                    </div>
-                  </form>}
+                  {itemFormOpen && <div className="login-overlay item-form-overlay" onClick={closeItemForm}>
+                    <form className="login-panel item-form-dialog" role="dialog" aria-modal="true" aria-labelledby="item-form-title" onSubmit={saveMenuItem} onClick={(event) => event.stopPropagation()}>
+                      <button className="login-close" type="button" aria-label="Close item form" onClick={closeItemForm}>×</button>
+                      <p className="eyebrow">ITEMS / PRODUCTS MASTER</p>
+                      <h2 id="item-form-title">{editingMenuItemId ? "Edit Item" : "Add Item"}</h2>
+                      <label>Item name<input required value={menuItemName} onChange={(event) => setMenuItemName(event.target.value)} /></label>
+                      <label><span>Price (<span className="currency-amount">₹</span>)</span><input type="number" min="0" step="0.01" value={menuItemPrice} onChange={(event) => setMenuItemPrice(event.target.value)} /></label>
+                      <label>Category<select value={menuItemCategory} onChange={(event) => setMenuItemCategory(event.target.value as ItemCategory)}>{ITEM_CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}</select></label>
+                      <label>Quantity info<input required value={menuItemQuantityInfo} onChange={(event) => setMenuItemQuantityInfo(event.target.value)} placeholder="e.g., serves 1 person, 500 ml, 1 kg" /></label>
+                      <label>Image URL<input value={menuItemImage} onChange={(event) => setMenuItemImage(event.target.value)} placeholder="https://..." /></label>
+                      <label>Or upload item image<input type="file" accept="image/*" onChange={(event) => readImageFile(event.currentTarget.files?.[0], setMenuItemImage)} /></label>
+                      {menuItemImage && <img className="service-image-preview" src={menuItemImage} alt="Item preview" />}
+                      <div className="item-form-actions">
+                        <button type="submit" className="primary-button">{editingMenuItemId ? "Save Item" : "Add Item"}</button>
+                        <button type="button" className="secondary-button" onClick={closeItemForm}>Cancel</button>
+                      </div>
+                    </form>
+                  </div>}
                 </>
               ) : (vendorsByService[itemsMasterService] || []).length === 0 ? (
                 <div className="item-master-empty">
@@ -1461,7 +1906,47 @@ function App() {
             </form>
           </section>
         ) : servicesScreen ? (
-          publicSelectedVendor !== null ? (
+          publicSelectedService && isPickupDropService(publicSelectedService) ? (
+            <section className="public-service-screen standalone-services">
+              <button className="back-button" type="button" onClick={() => setPublicSelectedService("")}>← Back to services</button>
+              <p className="eyebrow">PICKUP &amp; DROP SERVICE</p>
+              <h1>{publicSelectedService}</h1>
+              <form className="pickup-drop-form" onSubmit={addPickupDropRequestToCart}>
+                <h2>Pickup and drop details</h2>
+                <p className="pickup-drop-description">Both pickup and drop details and GPS locations are required before adding to cart.</p>
+                <div className="pickup-drop-points">
+                  <section className="pickup-drop-point" aria-labelledby="pickup-details-title">
+                    <h3 id="pickup-details-title">Pickup</h3>
+                    <label>Enter pickup details <span className="required-indicator" aria-hidden="true">*</span>
+                      <textarea required aria-required="true" value={pickupDetails} onChange={(event) => { setPickupDetails(event.target.value); setPickupDropError(""); }} placeholder="Pickup address, name, or instructions" />
+                    </label>
+                    <button className="secondary-button" type="button" onClick={capturePickupLocation} disabled={pickupLocationLoading}>
+                      {pickupLocationLoading ? "Capturing pickup location..." : pickupLocation ? "Refresh pickup location" : "Capture pickup location *"}
+                    </button>
+                    {pickupLocation && <p className="pickup-drop-location-success" role="status">Pickup location captured ({pickupLocation.latitude.toFixed(5)}, {pickupLocation.longitude.toFixed(5)}).</p>}
+                    {pickupLocationError && <p className="pickup-drop-location-error" role="alert">{pickupLocationError}</p>}
+                  </section>
+                  <section className="pickup-drop-point" aria-labelledby="drop-details-title">
+                    <h3 id="drop-details-title">Drop</h3>
+                    <label>Enter drop details <span className="required-indicator" aria-hidden="true">*</span>
+                      <textarea required aria-required="true" value={dropDetails} onChange={(event) => { setDropDetails(event.target.value); setPickupDropError(""); }} placeholder="Drop address, recipient, or instructions" />
+                    </label>
+                    <button className="secondary-button" type="button" onClick={captureDropLocation} disabled={dropLocationLoading}>
+                      {dropLocationLoading ? "Capturing drop location..." : dropLocation ? "Refresh drop location" : "Capture drop location *"}
+                    </button>
+                    {dropLocation && <p className="pickup-drop-location-success" role="status">Drop location captured ({dropLocation.latitude.toFixed(5)}, {dropLocation.longitude.toFixed(5)}).</p>}
+                    {dropLocationError && <p className="pickup-drop-location-error" role="alert">{dropLocationError}</p>}
+                  </section>
+                </div>
+                {pickupDropError && <p className="pickup-drop-location-error" role="alert">{pickupDropError}</p>}
+                <button
+                  className="primary-button pickup-drop-submit"
+                  type="submit"
+                  disabled={!pickupDetails.trim() || !dropDetails.trim() || !pickupLocation || !dropLocation || pickupLocationLoading || dropLocationLoading}
+                >Add to cart</button>
+              </form>
+            </section>
+          ) : publicSelectedVendor !== null ? (
             (() => {
               const vendor = (vendorsByService[publicSelectedService] || []).find((item) => item.id === publicSelectedVendor);
               if (!vendor) return null;
@@ -1476,16 +1961,16 @@ function App() {
                     {vendor.items.map((item) => {
                       const quantity = menuItemQuantities[item.id] || 1;
                       return (
-                        <article key={item.id}>
+                        <article key={item.id} className={!item.inStock ? "is-out-of-stock" : undefined} aria-disabled={!item.inStock}>
                           {item.image && <img src={item.image} alt={item.name} />}
-                          <div className="public-item-info"><b>{item.name}</b><small><span className="currency-amount">{formatCurrency(item.price)}</span>{item.quantityInfo ? ` · ${item.quantityInfo}` : ""}</small></div>
+                          <div className="public-item-info"><b>{item.name}</b><small><span className="currency-amount">{formatCurrency(item.price)}</span>{item.quantityInfo ? ` · ${item.quantityInfo}` : ""}{!item.inStock && <span className="out-of-stock-label">Out of stock</span>}</small></div>
                           <div className="public-item-actions">
                             <div className="quantity-control" aria-label={`Quantity for ${item.name}`}>
-                              <button type="button" aria-label={`Decrease ${item.name} quantity`} disabled={quantity <= 1} onClick={() => updateMenuItemQuantity(item.id, quantity - 1)}>−</button>
+                              <button type="button" aria-label={`Decrease ${item.name} quantity`} disabled={!item.inStock || quantity <= 1} onClick={() => updateMenuItemQuantity(item.id, quantity - 1)}>−</button>
                               <span aria-live="polite">{quantity}</span>
-                              <button type="button" aria-label={`Increase ${item.name} quantity`} onClick={() => updateMenuItemQuantity(item.id, quantity + 1)}>+</button>
+                              <button type="button" aria-label={`Increase ${item.name} quantity`} disabled={!item.inStock} onClick={() => updateMenuItemQuantity(item.id, quantity + 1)}>+</button>
                             </div>
-                            <button type="button" className="add-to-cart-button" onClick={() => addMenuItemToCart(item, vendor, publicSelectedService)}>Add to cart</button>
+                            <button type="button" className="add-to-cart-button" disabled={!item.inStock} onClick={() => addMenuItemToCart(item, vendor, publicSelectedService)}>{item.inStock ? "Add to cart" : "Out of stock"}</button>
                           </div>
                         </article>
                       );
@@ -1500,12 +1985,23 @@ function App() {
               <button className="back-button" type="button" onClick={() => setPublicSelectedService("")}>← Back to services</button>
               <p className="eyebrow">CHOOSE A SHOP / RESTAURANT</p>
               <h1>{publicSelectedService}</h1>
+              {isMedicineService(publicSelectedService) && <form className="medicine-request-form" onSubmit={addMedicineRequestToCart}>
+                <h2>Enter Required Medicines Details</h2>
+                <p className="medicine-request-description">Include the medicine name, dosage, shop or brand name, and quantity. The pharmacy will confirm availability and price.</p>
+                <label>Enter Required Medicines Details
+                  <textarea required rows={5} value={medicineDetails} onChange={(event) => { setMedicineDetails(event.target.value); setMedicineRequestError(""); }} placeholder={"Medicine name:\nDosage / strength:\nShop or brand name:\nQuantity:"} />
+                </label>
+                {medicineRequestError && <p className="medicine-request-error" role="alert">{medicineRequestError}</p>}
+                <div className="medicine-request-actions">
+                  <button type="submit" className="primary-button">Add to cart</button>
+                </div>
+              </form>}
               <div className="public-vendor-grid">
                 {(vendorsByService[publicSelectedService] || []).map((vendor) => (
                   <article key={vendor.id}>
                     <button type="button" className="public-vendor-open" onClick={() => { setPublicSelectedVendor(vendor.id); setCartNotice(""); selectVendor(vendor.id, publicSelectedService); }}>
                       {vendor.image && <img src={vendor.image} alt="" />}
-                      <b>{vendor.name}</b><small>{vendor.address || "Address not added"}</small><span>{vendor.items.length} items</span>
+                      <b>{vendor.name}</b><small>{vendor.address || "Address not added"}</small><span className="start-order-label">Start Order →</span>
                     </button>
                   </article>
                 ))}
@@ -1522,7 +2018,7 @@ function App() {
                   <button className="choose-service-card" type="button" key={service.name} onClick={() => selectPublicService(service.name)}>
                     <img src={service.image} alt={service.name} />
                     <b>{service.name}</b>
-                    <span>View shops / restaurants →</span>
+                    <span>Choose service &amp; start order →</span>
                   </button>
                 ))}
                 {servicesLoading && <p className="master-empty">Loading services from the database...</p>}

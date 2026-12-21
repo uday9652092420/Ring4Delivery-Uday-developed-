@@ -8,7 +8,12 @@ const migrations = [
   "002_service_management.sql",
   "003_item_images.sql",
   "004_user_accounts.sql",
-  "005_item_quantity_info.sql"
+  "005_item_quantity_info.sql",
+  "006_item_availability.sql",
+  "007_item_category.sql",
+  "008_user_resource_scopes.sql",
+  "009_order_details.sql",
+  "010_delivery_boy_role.sql"
 ];
 
 const migrate = async () => {

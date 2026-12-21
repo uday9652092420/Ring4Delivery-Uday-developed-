@@ -1,0 +1,6 @@
+ALTER TABLE orders
+ADD COLUMN IF NOT EXISTS items JSONB NOT NULL DEFAULT '[]'::JSONB,
+ADD COLUMN IF NOT EXISTS location JSONB,
+ADD COLUMN IF NOT EXISTS special_instructions TEXT NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS orders_created_at_idx ON orders(created_at DESC);

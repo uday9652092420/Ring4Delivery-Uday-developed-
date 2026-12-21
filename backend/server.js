@@ -5,6 +5,7 @@ const db = require("./config/db");
 const authRoutes = require("./routes/auth");
 const serviceRoutes = require("./routes/services");
 const userRoutes = require("./routes/users");
+const orderRoutes = require("./routes/orders");
 
 const app = express();
 const port = process.env.PORT || 5000;
@@ -16,6 +17,7 @@ app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
 app.use("/api/auth", authRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/services", serviceRoutes);
+app.use("/api/orders", orderRoutes);
 
 app.get("/api/categories", async (_req, res, next) => {
   try { res.json((await db.query("SELECT * FROM categories ORDER BY id")).rows); } catch (error) { next(error); }
@@ -23,18 +25,6 @@ app.get("/api/categories", async (_req, res, next) => {
 
 app.get("/api/products", async (_req, res, next) => {
   try { res.json((await db.query("SELECT * FROM products WHERE in_stock = TRUE ORDER BY id")).rows); } catch (error) { next(error); }
-});
-
-app.post("/api/orders", async (req, res, next) => {
-  try {
-    const { customerName, phone, address, total } = req.body;
-    if (!customerName || !phone || !address || total === undefined) return res.status(400).json({ error: "customerName, phone, address and total are required" });
-    const result = await db.query(
-      "INSERT INTO orders (customer_name, phone, address, total) VALUES ($1,$2,$3,$4) RETURNING *",
-      [customerName, phone, address, total]
-    );
-    res.status(201).json(result.rows[0]);
-  } catch (error) { next(error); }
 });
 
 app.post("/api/contact", async (req, res, next) => {

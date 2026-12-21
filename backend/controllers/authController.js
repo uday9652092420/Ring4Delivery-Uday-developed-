@@ -23,7 +23,15 @@ const verifyPassword = async (password, storedHash) => {
 const issueSession = async (user) => {
   const token = crypto.randomBytes(32).toString("hex");
   await userModel.createSession(user.id, hashToken(token), new Date(Date.now() + 8 * 60 * 60 * 1000));
-  return { token, user: { id: user.id, username: user.username, role: user.role } };
+  return {
+    token,
+    user: {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      permissions: await userModel.getPermissionScopes(user.id)
+    }
+  };
 };
 
 const validCredentials = (username, password) =>

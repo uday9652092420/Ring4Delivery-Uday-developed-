@@ -35,3 +35,9 @@ The API runs at `http://localhost:5000` by default.
 `npm run seed` populates the initial catalog data. It creates an Admin account only when both `DEFAULT_ADMIN_USERNAME` and `DEFAULT_ADMIN_PASSWORD` are configured in the ignored `backend/.env` file. Otherwise, create the first Admin through the app's first-time setup. Choose a unique password and never commit `backend/.env`. Existing accounts are not changed by seeding. Admins can manage accounts and all service, shop, and item masters. Stock Manager accounts are restricted to the Items / Products Master; the API enforces the same permissions.
 
 Items support a customer-facing quantity description (for example, `serves 1 person`, `500 ml`, or `1 kg`), separate from the customer's purchase quantity selector.
+
+Admins can create Delivery Boy accounts. Delivery Boy logins have a restricted placeholder dashboard and do not receive access to Admin or Stock Manager tools.
+
+## WhatsApp order messages
+
+After an order is saved, the cart opens a prefilled WhatsApp message to `+91 6281407746`. The message includes the order details and creation date/time in `DD-MM-YYYY` format. The customer reviews it and taps **Send** in WhatsApp; if the browser blocks the automatic tab, use the WhatsApp button in the order confirmation.

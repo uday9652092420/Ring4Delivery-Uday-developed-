@@ -1,11 +1,38 @@
 const userModel = require("../models/userModel");
 const { hashPassword, validCredentials } = require("./authController");
 
-const validRole = (role) => role === "admin" || role === "stock_manager";
+const validRole = (role) => role === "admin" || role === "stock_manager" || role === "delivery_boy";
+const validScopeList = (value) => Array.isArray(value) &&
+  value.length <= 5000 &&
+  value.every((id) => Number.isInteger(id) && id >= 0) &&
+  new Set(value).size === value.length &&
+  (!value.includes(0) || value.length === 1);
 
 const userController = {
   list: async (_req, res, next) => {
     try { res.json((await userModel.listUsers()).rows); } catch (error) { next(error); }
+  },
+
+  getPermissions: async (req, res, next) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: "Invalid user ID" });
+    try {
+      if (!await userModel.findById(id)) return res.status(404).json({ error: "User not found" });
+      res.json(await userModel.getPermissionScopes(id));
+    } catch (error) { next(error); }
+  },
+
+  updatePermissions: async (req, res, next) => {
+    const id = Number(req.params.id);
+    const { services, stores, items } = req.body;
+    if (!Number.isInteger(id) || id < 1 || !validScopeList(services) || !validScopeList(stores) || !validScopeList(items)) {
+      return res.status(400).json({ error: "Provide unique non-negative service, store, and item ID lists" });
+    }
+    try {
+      if (!await userModel.findById(id)) return res.status(404).json({ error: "User not found" });
+      await userModel.replacePermissionScopes(id, { services, stores, items });
+      res.json(await userModel.getPermissionScopes(id));
+    } catch (error) { next(error); }
   },
 
   create: async (req, res, next) => {
