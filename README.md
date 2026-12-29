@@ -25,10 +25,29 @@ Replace `YOUR_POSTGRES_PASSWORD` in `backend/.env` with the password saved for t
 ```powershell
 cd backend
 npm install
+
+# New database only:
 npm run migrate
+
+# Existing database with migrations 001-010 already applied: run this once instead:
+# npm run migrate:baseline
+
 npm run seed
 npm start
 ```
+
+For an existing database that already has migrations `001`–`010` applied, first verify
+that `DATABASE_URL` points to that database and run `npm run migrate:baseline` once.
+This verifies the required schema and delivery role, then records checksums without
+executing the legacy migration SQL. Do not run the baseline command against a new or
+unverified database. For a new database, `npm run migrate` applies pending SQL files
+in filename order; subsequent runs skip matching applied files and reject changed
+ones. Add future schema changes as new numbered files in `backend/db-scripts/migrations`.
+
+Migrations are not run when the API starts. Apply them as an explicit deployment
+operation, after taking an appropriate database backup. The GitHub Actions migration
+workflow is manual and requires the protected `production` environment to be configured
+with a `DATABASE_URL` secret and required reviewers.
 
 The API runs at `http://localhost:5000` by default.
 

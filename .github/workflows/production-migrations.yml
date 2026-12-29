@@ -1,0 +1,43 @@
+name: Production database migrations
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_production_migration:
+        description: Confirm that this run may apply pending migrations to production
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-database-migrations
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    if: ${{ inputs.confirm_production_migration }}
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+        working-directory: backend
+      - run: npm test
+        working-directory: backend
+      - name: Validate database secret is configured
+        run: node -e "if (!process.env.DATABASE_URL) { console.error('DATABASE_URL is required'); process.exit(1); }"
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      - name: Apply pending migrations
+        run: npm run migrate
+        working-directory: backend
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}

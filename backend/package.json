@@ -6,6 +6,8 @@
     "start": "node server.js",
     "dev": "node server.js",
     "migrate": "node db-scripts/migrate.js",
+    "migrate:baseline": "node db-scripts/baseline.js",
+    "test": "node --test",
     "seed": "node db-scripts/seed.js"
   },
   "dependencies": {
