@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
 
 const API_BASE = `${(process.env.REACT_APP_API_URL || "http://localhost:5000").replace(/\/+$/, "")}/api`;
 const AUTH_TOKEN_KEY = "ring4delivery.session";
@@ -38,7 +38,7 @@ type ItemCategory = typeof ITEM_CATEGORIES[number];
 type MenuItem = { id: number; name: string; price: string; quantityInfo: string; image?: string; inStock: boolean; category: ItemCategory };
 type ApiMenuItem = { id: number; name: string; price: string | number; quantity_info?: string | null; image_url?: string | null; in_stock?: boolean | null; category?: string | null };
 type Vendor = { id: number; name: string; address: string; image?: string; items: MenuItem[] };
-type CartItem = { key: string; itemId: number; vendorId: number; serviceName: string; vendorName: string; name: string; price: string; quantityInfo: string; quantity: number; image?: string; shopDetails?: string; customRequest?: "medicine" | "pickup-drop"; pickupDetails?: string; dropDetails?: string; pickupLocation?: DeliveryLocation; dropLocation?: DeliveryLocation };
+type CartItem = { key: string; itemId: number; vendorId: number; serviceName: string; vendorName: string; name: string; price: string; quantityInfo: string; quantity: number; image?: string; shopDetails?: string; customRequest?: "medicine" | "pickup-drop"; pickupDetails?: string; dropDetails?: string; pickupLocation?: DeliveryLocation; dropLocation?: DeliveryLocation; prescriptionAttachment?: { name: string; type: string; dataUrl: string } };
 type DeliveryLocation = { latitude: number; longitude: number };
 type ManagedService = { id?: number; name: string; image: string; active?: boolean };
 type DashboardStats = { services: number; shops: number; items: number };
@@ -124,7 +124,7 @@ const orderWhatsAppUrl = (order: SavedOrder) => {
         ].join("\n");
       }
       if (item.customRequest === "medicine") {
-        return `${index + 1}. Medicine request: ${item.quantityInfo}; ${item.shopDetails ? `Shop / brand: ${item.shopDetails}; ` : ""}quantity: ${item.quantity}`;
+        return `${index + 1}. Medicine request: ${item.quantityInfo}; ${item.shopDetails ? `Shop / brand: ${item.shopDetails}; ` : ""}quantity: ${item.quantity}${item.prescriptionAttachment ? `; Prescription / receipt attached: ${item.prescriptionAttachment.name}` : ""}`;
       }
       return `${index + 1}. ${item.name}${item.quantityInfo ? ` (${item.quantityInfo})` : ""} — ${item.quantity} × ${formatCurrency(item.price)} (${item.vendorName}, ${item.serviceName})`;
     }),
@@ -262,6 +262,8 @@ function App() {
   const [publicSelectedVendor, setPublicSelectedVendor] = useState<number | null>(null);
   const [medicineDetails, setMedicineDetails] = useState("");
   const [medicineRequestError, setMedicineRequestError] = useState("");
+  const [prescriptionAttachment, setPrescriptionAttachment] = useState<{ name: string; type: string; dataUrl: string } | null>(null);
+  const [prescriptionAttachmentError, setPrescriptionAttachmentError] = useState("");
   const [pickupDetails, setPickupDetails] = useState("");
   const [dropDetails, setDropDetails] = useState("");
   const [pickupLocation, setPickupLocation] = useState<DeliveryLocation | null>(null);
@@ -715,13 +717,38 @@ function App() {
       price: "0",
       quantityInfo: details,
       quantity: 1,
-      customRequest: "medicine"
+      customRequest: "medicine",
+      prescriptionAttachment: prescriptionAttachment || undefined
     }]);
     setMedicineDetails("");
+    setPrescriptionAttachment(null);
+    setPrescriptionAttachmentError("");
     setMedicineRequestError("");
     setCartNotice("Medicine request added to cart.");
     setCartOpen(true);
     setPlacedOrder(null);
+  };
+
+  const attachPrescription = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    setPrescriptionAttachmentError("");
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp", "application/pdf"].includes(file.type)) {
+      setPrescriptionAttachmentError("Attach a JPG, PNG, WEBP image or PDF file.");
+      return;
+    }
+    if (file.size > 1_500_000) {
+      setPrescriptionAttachmentError("Prescription file must be smaller than 1.5 MB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== "string") return;
+      setPrescriptionAttachment({ name: file.name, type: file.type, dataUrl: reader.result });
+    };
+    reader.onerror = () => setPrescriptionAttachmentError("Could not read the selected file. Please try again.");
+    reader.readAsDataURL(file);
   };
 
   const addPickupDropRequestToCart = (event: FormEvent<HTMLFormElement>) => {
@@ -1399,6 +1426,7 @@ function App() {
                         {item.pickupLocation && <small><a className="cart-request-location" href={`https://www.google.com/maps?q=${item.pickupLocation.latitude},${item.pickupLocation.longitude}`} target="_blank" rel="noreferrer">View pickup location</a></small>}
                         {item.dropDetails && <small>Drop: {item.dropDetails}</small>}
                         {item.dropLocation && <small><a className="cart-request-location" href={`https://www.google.com/maps?q=${item.dropLocation.latitude},${item.dropLocation.longitude}`} target="_blank" rel="noreferrer">View drop location</a></small>}
+                        {item.prescriptionAttachment && <small>Prescription / receipt: <a className="cart-request-location" href={item.prescriptionAttachment.dataUrl} target="_blank" rel="noreferrer">{item.prescriptionAttachment.name}</a></small>}
                         <strong className={item.customRequest ? "" : "currency-amount"}>{item.customRequest ? "Price to be confirmed" : `${formatCurrency(item.price)} each`}</strong>
                         {item.shopDetails && <small>Shop details: {item.shopDetails}</small>}
                       </div>
@@ -1991,6 +2019,23 @@ function App() {
                 <label>Enter Required Medicines Details
                   <textarea required rows={5} value={medicineDetails} onChange={(event) => { setMedicineDetails(event.target.value); setMedicineRequestError(""); }} placeholder={"Medicine name:\nDosage / strength:\nShop or brand name:\nQuantity:"} />
                 </label>
+                <div className="prescription-upload">
+                  <div>
+                    <b>Upload prescription / receipt</b>
+                    <small>Optional · JPG, PNG, WEBP or PDF (up to 1.5 MB)</small>
+                  </div>
+                  <button type="button" className="prescription-upload-button" onClick={() => document.getElementById("prescription-file-input")?.click()}>
+                    {prescriptionAttachment ? "Change file" : "Choose file"}
+                  </button>
+                  <input id="prescription-file-input" className="prescription-file-input" type="file" hidden tabIndex={-1} accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf" onChange={attachPrescription} />
+                  {prescriptionAttachment && (
+                    <div className="prescription-upload-file">
+                      <span title={prescriptionAttachment.name}>{prescriptionAttachment.name}</span>
+                      <button type="button" onClick={() => setPrescriptionAttachment(null)}>Remove</button>
+                    </div>
+                  )}
+                  {prescriptionAttachmentError && <p className="medicine-request-error" role="alert">{prescriptionAttachmentError}</p>}
+                </div>
                 {medicineRequestError && <p className="medicine-request-error" role="alert">{medicineRequestError}</p>}
                 <div className="medicine-request-actions">
                   <button type="submit" className="primary-button">Add to cart</button>
