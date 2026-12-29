@@ -35,10 +35,34 @@ const aboutProducts = [
 
 const ITEM_CATEGORIES = ["Food", "Meat", "Milk", "Fruits", "Veggies", "Grocery"] as const;
 type ItemCategory = typeof ITEM_CATEGORIES[number];
+type ItemRequestCategory = "vegetables" | "fruits" | "groceries";
 type MenuItem = { id: number; name: string; price: string; quantityInfo: string; image?: string; inStock: boolean; category: ItemCategory };
 type ApiMenuItem = { id: number; name: string; price: string | number; quantity_info?: string | null; image_url?: string | null; in_stock?: boolean | null; category?: string | null };
 type Vendor = { id: number; name: string; address: string; image?: string; items: MenuItem[] };
-type CartItem = { key: string; itemId: number; vendorId: number; serviceName: string; vendorName: string; name: string; price: string; quantityInfo: string; quantity: number; image?: string; shopDetails?: string; customRequest?: "medicine" | "pickup-drop"; pickupDetails?: string; dropDetails?: string; pickupLocation?: DeliveryLocation; dropLocation?: DeliveryLocation; prescriptionAttachment?: { name: string; type: string; dataUrl: string } };
+type CartItem = { key: string; itemId: number; vendorId: number; serviceName: string; vendorName: string; name: string; price: string; quantityInfo: string; quantity: number; image?: string; shopDetails?: string; customRequest?: "medicine" | "item-request" | "pickup-drop"; pickupDetails?: string; dropDetails?: string; pickupLocation?: DeliveryLocation; dropLocation?: DeliveryLocation; prescriptionAttachment?: { name: string; type: string; dataUrl: string } };
+const ITEM_REQUEST_LABELS: Record<ItemRequestCategory, { title: string; fieldLabel: string; placeholder: string }> = {
+  vegetables: {
+    title: "Vegies",
+    fieldLabel: "Enter required vegies",
+    placeholder: "Example:\n2 kg potatoes\n1 kg tomatoes"
+  },
+  fruits: {
+    title: "Fruits",
+    fieldLabel: "Enter required fruits",
+    placeholder: "Example:\n6 apples\n1 dozen bananas"
+  },
+  groceries: {
+    title: "Groceries",
+    fieldLabel: "Enter required groceries",
+    placeholder: "Example:\n2 kg rice\n1 litre cooking oil"
+  }
+};
+const getItemRequestCategory = (serviceName: string): ItemRequestCategory | null => {
+  if (/vegies|vegetables?/i.test(serviceName)) return "vegetables";
+  if (/fruit/i.test(serviceName)) return "fruits";
+  if (/grocer/i.test(serviceName)) return "groceries";
+  return null;
+};
 type DeliveryLocation = { latitude: number; longitude: number };
 type ManagedService = { id?: number; name: string; image: string; active?: boolean };
 type DashboardStats = { services: number; shops: number; items: number };
@@ -126,6 +150,9 @@ const orderWhatsAppUrl = (order: SavedOrder) => {
       if (item.customRequest === "medicine") {
         return `${index + 1}. Medicine request: ${item.quantityInfo}; ${item.shopDetails ? `Shop / brand: ${item.shopDetails}; ` : ""}quantity: ${item.quantity}${item.prescriptionAttachment ? `; Prescription / receipt attached: ${item.prescriptionAttachment.name}` : ""}`;
       }
+      if (item.customRequest === "item-request") {
+        return `${index + 1}. ${item.serviceName} request: ${item.quantityInfo}`;
+      }
       return `${index + 1}. ${item.name}${item.quantityInfo ? ` (${item.quantityInfo})` : ""} — ${item.quantity} × ${formatCurrency(item.price)} (${item.vendorName}, ${item.serviceName})`;
     }),
     `Total${hasCustomRequest ? " (custom request prices to be confirmed)" : ""}: ${formatCurrency(order.total)}`,
@@ -176,6 +203,29 @@ function ActionIconButton({ action, label, onClick }: { action: "edit" | "delete
   );
 }
 
+function AboutScreen({ onStartOrder }: { onStartOrder: () => void }) {
+  return (
+    <section className="about-page section">
+      <figure className="about-page-image">
+        <img src="/assets/jangaon-delivery.jpg" alt="Jangaon railway station sign in Jangaon, Telangana" />
+        <figcaption>Jangaon District · Telangana</figcaption>
+      </figure>
+      <div className="about-page-content">
+        <p className="eyebrow">ABOUT RING4DELIVERY</p>
+        <h1>Your local daily essentials, delivered across Jangaon.</h1>
+        <p>Ring4Delivery is a local delivery service based in Jangaon District Town, designed especially for families in Jangaon and nearby villages.</p>
+        <p>We bring clean, fresh, quality-checked food, medicines, vegetables, milk, fruits, groceries and birthday cakes straight to your doorstep. With hygienic handling, affordable prices and prompt local delivery, we make everyday shopping easier for our community.</p>
+        <ul className="about-page-promises">
+          <li>Fresh, quality-checked essentials</li>
+          <li>Clean and hygienic handling</li>
+          <li>Affordable, prompt doorstep delivery</li>
+        </ul>
+        <a className="primary-button" href="#/services" onClick={onStartOrder}>Start an order →</a>
+      </div>
+    </section>
+  );
+}
+
 function App() {
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
@@ -209,6 +259,7 @@ function App() {
   const [loginError, setLoginError] = useState("");
   const [servicesScreen, setServicesScreen] = useState(window.location.hash === "#/services");
   const [jobsScreen, setJobsScreen] = useState(window.location.hash === "#/jobs");
+  const [aboutScreen, setAboutScreen] = useState(window.location.hash === "#/about");
   const [contactScreen, setContactScreen] = useState(window.location.hash === "#/contact");
   const [adminDashboard, setAdminDashboard] = useState(false);
   const [managedServices, setManagedServices] = useState<ManagedService[]>([]);
@@ -262,6 +313,8 @@ function App() {
   const [publicSelectedVendor, setPublicSelectedVendor] = useState<number | null>(null);
   const [medicineDetails, setMedicineDetails] = useState("");
   const [medicineRequestError, setMedicineRequestError] = useState("");
+  const [itemRequestDetails, setItemRequestDetails] = useState("");
+  const [itemRequestError, setItemRequestError] = useState("");
   const [prescriptionAttachment, setPrescriptionAttachment] = useState<{ name: string; type: string; dataUrl: string } | null>(null);
   const [prescriptionAttachmentError, setPrescriptionAttachmentError] = useState("");
   const [pickupDetails, setPickupDetails] = useState("");
@@ -280,10 +333,13 @@ function App() {
   const cartCount = cartItems.reduce((total, item) => total + item.quantity, 0);
   const cartTotal = cartItems.reduce((total, item) => total + (Number(item.price) || 0) * item.quantity, 0);
   const hasMedicineRequest = cartItems.some((item) => item.customRequest === "medicine");
+  const itemRequestServices = Array.from(new Set(cartItems.filter((item) => item.customRequest === "item-request").map((item) => item.serviceName)));
+  const selectedItemRequestCategory = getItemRequestCategory(publicSelectedService);
   const hasPickupDropRequest = cartItems.some((item) => item.customRequest === "pickup-drop");
   const requiresDeliveryAddress = cartItems.some((item) => item.customRequest !== "pickup-drop");
   const cartPriceLabel = (item: CartItem) => {
     if (item.customRequest === "medicine") return "Confirm with pharmacy";
+    if (item.customRequest === "item-request") return `Confirm with ${item.serviceName.toLowerCase()} shop`;
     if (item.customRequest === "pickup-drop") return "Confirm with delivery team";
     return formatCurrency((Number(item.price) || 0) * item.quantity);
   };
@@ -521,6 +577,7 @@ function App() {
       const currentHash = window.location.hash;
       setServicesScreen(currentHash === "#/services");
       setJobsScreen(currentHash === "#/jobs");
+      setAboutScreen(currentHash === "#/about");
       setContactScreen(currentHash === "#/contact");
       const requestDashboard = currentHash === "#/admin-dashboard";
       const requestOrders = currentHash === "#/orders";
@@ -729,6 +786,36 @@ function App() {
     setPlacedOrder(null);
   };
 
+  const addItemRequestToCart = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const category = getItemRequestCategory(publicSelectedService);
+    const details = itemRequestDetails.trim();
+    if (!category) return;
+    if (!details) {
+      setItemRequestError(`Enter the ${ITEM_REQUEST_LABELS[category].title.toLowerCase()} and quantities you need.`);
+      return;
+    }
+
+    const requestTitle = `${ITEM_REQUEST_LABELS[category].title} request`;
+    setCartItems((current) => [...current, {
+      key: `${category}-request-${Date.now()}`,
+      itemId: 0,
+      vendorId: 0,
+      serviceName: publicSelectedService,
+      vendorName: requestTitle,
+      name: requestTitle,
+      price: "0",
+      quantityInfo: details,
+      quantity: 1,
+      customRequest: "item-request"
+    }]);
+    setItemRequestDetails("");
+    setItemRequestError("");
+    setCartNotice(`${requestTitle} added to cart.`);
+    setCartOpen(true);
+    setPlacedOrder(null);
+  };
+
   const attachPrescription = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
@@ -798,6 +885,7 @@ function App() {
     setOrdersScreen(false);
     setServicesScreen(true);
     setJobsScreen(false);
+    setAboutScreen(false);
     setContactScreen(false);
     setPublicSelectedService("");
     setPublicSelectedVendor(null);
@@ -806,6 +894,19 @@ function App() {
     setCartOpen(false);
     setMenuOpen(false);
     window.location.hash = "/services";
+  };
+
+  const openAbout = () => {
+    setAdminDashboard(false);
+    setOrdersScreen(false);
+    setServicesScreen(false);
+    setJobsScreen(false);
+    setAboutScreen(true);
+    setContactScreen(false);
+    setPublicSelectedService("");
+    setPublicSelectedVendor(null);
+    setMenuOpen(false);
+    window.location.hash = "/about";
   };
 
   const openOrders = () => {
@@ -1376,20 +1477,22 @@ function App() {
         </a>
         <button className="menu-button" onClick={() => setMenuOpen(!menuOpen)} aria-label="Toggle navigation">☰</button>
         <nav className={menuOpen ? "nav open" : "nav"}>
-          <a href="#/" onClick={() => { setServicesScreen(false); setJobsScreen(false); setContactScreen(false); setMenuOpen(false); }}>Home</a>
+          <a href="#/" onClick={() => { setServicesScreen(false); setJobsScreen(false); setAboutScreen(false); setContactScreen(false); setMenuOpen(false); }}>Home</a>
           <a href="#/services" onClick={openServices}>Start Order</a>
           <a href="#/jobs" onClick={() => {
             setAdminDashboard(false);
             setServicesScreen(false);
             setJobsScreen(true);
+            setAboutScreen(false);
             setContactScreen(false);
             setMenuOpen(false);
           }}>Jobs</a>
-          <a href="#/" onClick={() => setMenuOpen(false)}>About us</a>
+          <a href="#/about" onClick={openAbout}>About us</a>
           <a href="#/contact" onClick={() => {
             setAdminDashboard(false);
             setServicesScreen(false);
             setJobsScreen(false);
+            setAboutScreen(false);
             setContactScreen(true);
             setMenuOpen(false);
           }}>Contact us</a>
@@ -1455,8 +1558,9 @@ function App() {
                   </div>
                   <div className="cart-total-quantity"><span>Quantity</span><strong>{cartCount} {cartCount === 1 ? "item" : "items"}</strong></div>
                   <p className="cart-delivery-note">Delivery charges will apply based on distance and are not included in the item total.</p>
-                  <div className="cart-total-main"><span>{hasMedicineRequest || hasPickupDropRequest ? "Known item total" : "Total Amount"}</span><strong className="currency-amount">{formatCurrency(cartTotal)}</strong></div>
+                  <div className="cart-total-main"><span>{hasMedicineRequest || itemRequestServices.length > 0 || hasPickupDropRequest ? "Known item total" : "Total Amount"}</span><strong className="currency-amount">{formatCurrency(cartTotal)}</strong></div>
                   {hasMedicineRequest && <p className="cart-delivery-note">Medicine request prices will be confirmed by the pharmacy. The shown total excludes these requests.</p>}
+                  {itemRequestServices.map((serviceName) => <p className="cart-delivery-note" key={serviceName}>{serviceName} request prices will be confirmed by the shop. The shown total excludes these requests.</p>)}
                   {hasPickupDropRequest && <p className="cart-delivery-note">Pickup &amp; Drop service pricing will be confirmed by the delivery team. The shown total excludes this request.</p>}
                 </div>
                 {placedOrder ? (
@@ -1913,6 +2017,8 @@ function App() {
             <p>Interested in working with us or joining local delivery in Jangaon? Contact our team to ask about current opportunities.</p>
             <a className="primary-button" href="mailto:chennojuudaykumar11@gmail.com?subject=Jobs%20at%20Ring4Delivery">Contact us about jobs →</a>
           </section>
+        ) : aboutScreen ? (
+          <AboutScreen onStartOrder={openServices} />
         ) : contactScreen ? (
           <section className="contact section contact-screen" id="contact">
             <div>
@@ -2013,6 +2119,23 @@ function App() {
               <button className="back-button" type="button" onClick={() => setPublicSelectedService("")}>← Back to services</button>
               <p className="eyebrow">CHOOSE A SHOP / RESTAURANT</p>
               <h1>{publicSelectedService}</h1>
+              {selectedItemRequestCategory && <form className="item-request-form" onSubmit={addItemRequestToCart}>
+                <h2>Enter Required {ITEM_REQUEST_LABELS[selectedItemRequestCategory].title}</h2>
+                <p className="medicine-request-description">List the items and quantities you need. The shop will confirm availability and price.</p>
+                <label htmlFor="service-item-request">{ITEM_REQUEST_LABELS[selectedItemRequestCategory].fieldLabel}</label>
+                <textarea
+                  id="service-item-request"
+                  required
+                  rows={5}
+                  value={itemRequestDetails}
+                  onChange={(event) => { setItemRequestDetails(event.target.value); setItemRequestError(""); }}
+                  placeholder={ITEM_REQUEST_LABELS[selectedItemRequestCategory].placeholder}
+                />
+                {itemRequestError && <p className="medicine-request-error" role="alert">{itemRequestError}</p>}
+                <div className="medicine-request-actions">
+                  <button type="submit" className="primary-button">Add to cart</button>
+                </div>
+              </form>}
               {isMedicineService(publicSelectedService) && <form className="medicine-request-form" onSubmit={addMedicineRequestToCart}>
                 <h2>Enter Required Medicines Details</h2>
                 <p className="medicine-request-description">Include the medicine name, dosage, shop or brand name, and quantity. The pharmacy will confirm availability and price.</p>
@@ -2192,7 +2315,7 @@ function App() {
               <li>Quality comes first</li>
               <li>On-time delivery</li>
             </ul>
-            <a className="primary-button" href="#/contact" onClick={() => { setServicesScreen(false); setJobsScreen(false); setContactScreen(true); }}>Get in touch</a>
+            <a className="primary-button" href="#/contact" onClick={() => { setServicesScreen(false); setJobsScreen(false); setAboutScreen(false); setContactScreen(true); }}>Get in touch</a>
           </div>
         </section>
           </>
